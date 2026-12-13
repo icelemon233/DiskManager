@@ -107,9 +107,6 @@ Source: "{#PayloadDirectory}\*"; DestDir: "{app}"; Flags: ignoreversion recurses
 #if MaintenanceHelper != ""
 Source: "{#PayloadDirectory}\{#MaintenanceHelper}"; DestName: "maintenance.exe"; Flags: dontcopy
 #endif
-#if ProductKind == "disk"
-Source: "{#PayloadDirectory}\resources\native\DiskManager.Native.exe"; DestName: "maintenance.exe"; Flags: dontcopy
-#endif
 #if RequiresWebView2 == "1"
 Source: "{#WebViewBootstrapper}"; DestName: "WebView2Setup.exe"; Flags: dontcopy
 #endif
@@ -462,14 +459,8 @@ end;
 
 function MaintenanceExecutable(Uninstalling: Boolean): String;
 begin
-#if ProductKind == "landrop"
+#if MaintenanceHelper != ""
   if Uninstalling then Result := ExpandConstant('{app}\{#MaintenanceHelper}')
-  else begin ExtractTemporaryFile('maintenance.exe'); Result := ExpandConstant('{tmp}\maintenance.exe'); end;
-#elif ProductKind == "network"
-  if Uninstalling then Result := ExpandConstant('{app}\resources\native\NetworkToolbox.Native.exe')
-  else begin ExtractTemporaryFile('maintenance.exe'); Result := ExpandConstant('{tmp}\maintenance.exe'); end;
-#elif ProductKind == "disk"
-  if Uninstalling then Result := ExpandConstant('{app}\resources\native\DiskManager.Native.exe')
   else begin ExtractTemporaryFile('maintenance.exe'); Result := ExpandConstant('{tmp}\maintenance.exe'); end;
 #else
   Result := '';

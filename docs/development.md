@@ -30,7 +30,7 @@ MFT 诊断随快照计时保存，包含文件表体量、实际读取字节、�
 pnpm lint
 pnpm build
 pnpm native
-native/publish/DiskManager.Native.exe --self-test
+& 'native/publish/DiskManager 磁盘扫描.exe' --self-test
 node scripts/integration.mjs
 node scripts/task-model-test.mjs
 node scripts/task-native-test.mjs

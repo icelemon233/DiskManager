@@ -28,7 +28,7 @@ Windows 11 x64 is the validated target. The interface is in Simplified Chinese.
 ## Get started
 
 1. Install and open **DiskManager**.
-2. In **空间分析** (Disk analysis), select one local or external drive and click **扫描** (Scan).
+2. Select a local or external drive on the home screen, then click **扫描** (Scan). Choosing a volume changes the scan target. Previous results keep their original path.
 3. Browse the results, compare a saved scan or select files to review an operation plan.
 
 Complete scans are saved automatically. Results remain usable while history saves in the background, and normal exit waits for pending saves.

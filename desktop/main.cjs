@@ -373,42 +373,44 @@ else {
           nativeTheme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light',
         });
       });
-      try {
-        tray = new Tray(nativeImage.createFromPath(path.join(root, 'assets/tray.png')));
-        tray.setToolTip('DiskManager');
-        trayMenu = new TrayMenu({
-          restoreFocus: () => tray.focus(),
-          reportError: (error) => emit('error', error.message),
-          items: [
-            { id: 'open', icon: 'app-window', label: '打开 DiskManager', click: restore },
-            {
-              id: 'tasks',
-              icon: 'activity',
-              label: '后台任务',
-              click: () => {
-                restore();
-                emit('navigate', 'tasks');
+      if (!(qaData && process.argv.includes('--qa-hidden'))) {
+        try {
+          tray = new Tray(nativeImage.createFromPath(path.join(root, 'assets/tray.png')));
+          tray.setToolTip('DiskManager');
+          trayMenu = new TrayMenu({
+            restoreFocus: () => tray.focus(),
+            reportError: (error) => emit('error', error.message),
+            items: [
+              { id: 'open', icon: 'app-window', label: '打开 DiskManager', click: restore },
+              {
+                id: 'tasks',
+                icon: 'activity',
+                label: '后台任务',
+                click: () => {
+                  restore();
+                  emit('navigate', 'tasks');
+                },
               },
-            },
-            {},
-            { id: 'quit', icon: 'power', label: '退出应用', click: () => app.quit() },
-          ],
-        });
-        if (qaData) console.log('QA tray loading');
-        trayMenu.ready.catch((error) => emit('error', error.message));
-        const fallbackMenu = Menu.buildFromTemplate([
-          { label: '打开 DiskManager', click: restore },
-          { type: 'separator' },
-          { label: '退出应用', click: () => app.quit() },
-        ]);
-        tray.on('click', restore);
-        tray.on('double-click', restore);
-        tray.on('right-click', async (_event, bounds) => {
-          const shown = await trayMenu.popup(bounds).catch(() => false);
-          if (!shown && !exiting && !quitting) tray.popUpContextMenu(fallbackMenu);
-        });
-      } catch (error) {
-        emit('error', error.message);
+              {},
+              { id: 'quit', icon: 'power', label: '退出应用', click: () => app.quit() },
+            ],
+          });
+          if (qaData) console.log('QA tray loading');
+          trayMenu.ready.catch((error) => emit('error', error.message));
+          const fallbackMenu = Menu.buildFromTemplate([
+            { label: '打开 DiskManager', click: restore },
+            { type: 'separator' },
+            { label: '退出应用', click: () => app.quit() },
+          ]);
+          tray.on('click', restore);
+          tray.on('double-click', restore);
+          tray.on('right-click', async (_event, bounds) => {
+            const shown = await trayMenu.popup(bounds).catch(() => false);
+            if (!shown && !exiting && !quitting) tray.popUpContextMenu(fallbackMenu);
+          });
+        } catch (error) {
+          emit('error', error.message);
+        }
       }
       win.on('close', (event) => {
         if (exiting) return;
@@ -424,6 +426,13 @@ else {
       if (qaData) console.log('QA renderer loading');
       if (authorizationQaRoot)
         await client.call('scan.authorize').catch((error) => emit('error', error.message));
+      require('./cinna-icon-theme.cjs').bindAppearance(
+        win,
+        () => tray,
+        nativeTheme,
+        nativeImage,
+        path.join(root, 'assets/icon.ico'),
+      );
       if (developmentUrl) await win.loadURL(developmentUrl);
       else await win.loadFile(path.join(root, 'dist/index.html'));
       if (qaData) console.log('QA renderer loaded');

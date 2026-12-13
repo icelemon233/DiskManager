@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ListChecks } from 'lucide-react';
 import type { Job } from '../../shared/types';
+import { taskLabels } from './taskLabels';
 import { TaskDetails } from './TaskDetails';
 import type { TaskFlow } from './model';
 
@@ -22,10 +23,12 @@ export function Tasks({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const running = flows.filter((flow) => flow.active);
   const ended = flows.filter((flow) => !flow.active);
+  const times = taskLabels(flows, false);
   const render = (flow: TaskFlow) => (
     <TaskDetails
       key={flow.id}
       flow={flow}
+      timeLabel={times.get(flow.id)}
       expanded={expanded[flow.id] ?? flow.active}
       toggle={() =>
         setExpanded((value) => ({ ...value, [flow.id]: !(value[flow.id] ?? flow.active) }))

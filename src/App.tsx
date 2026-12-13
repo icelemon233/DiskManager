@@ -1,23 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Activity,
-  BrushCleaning,
-  CircleAlert,
-  Copy,
-  HardDrive,
-  History as HistoryIcon,
-  ListChecks,
-  Pin,
-  PinOff,
-  Settings as SettingsIcon,
-  X,
-} from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Activity, CircleAlert, HardDrive, Settings as SettingsIcon, X } from 'lucide-react';
 import { actionLabels, bridge, bytes, call, filename, message } from './shared/api';
-import {
-  onViewPreferenceFailure,
-  readViewPreference,
-  saveViewPreference,
-} from './shared/viewPreferences';
+import { onViewPreferenceFailure } from './shared/viewPreferences';
 import { Modal, VirtualList } from './shared/components';
 import { TaskCenter } from './features/tasks/TaskCenter';
 import { useTaskCenter } from './features/tasks/useTaskCenter';
@@ -31,14 +15,20 @@ import { Cleanup } from './features/Cleanup';
 import { Settings } from './features/Settings';
 import { OperationHistory } from './features/Activity';
 
-const navigation = [
-  { id: 'analysis', name: '空间分析', icon: HardDrive },
-  { id: 'history', name: '历史对比', icon: HistoryIcon },
-  { id: 'duplicates', name: '重复文件', icon: Copy },
-  { id: 'cleanup', name: '清理', icon: BrushCleaning },
-  { id: 'operations', name: '操作记录', icon: ListChecks },
-  { id: 'tasks', name: '后台任务', icon: Activity },
-];
+import { StorageHome } from './features/StorageHome';
+import { BackHome } from './cinna/Hub';
+import { resultScope } from './shared/presentation';
+
+const pageNames: Record<string, string> = {
+  home: '首页',
+  analysis: '空间分析',
+  duplicates: '重复文件',
+  cleanup: '清理',
+  tasks: '后台任务',
+  history: '历史对比',
+  operations: '操作记录',
+  settings: '设置',
+};
 
 const pathGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
@@ -157,7 +147,13 @@ function PlanDialog({
 }
 
 export default function App() {
-  const [page, setPage] = useState('analysis');
+  const [page, setPage] = useState('home');
+  const [driveRoot, setDriveRoot] = useState('');
+  const previousPage = useRef(page);
+  const source = useRef<string | null>(null);
+  const main = useRef<HTMLElement>(null);
+  const [requesting, setRequesting] = useState(false);
+  const scanLock = useRef(false);
   const [overview, setOverview] = useState<Overview | null>(null);
   const [appearance, setAppearance] = useState<WindowPreferences>(
     () =>
@@ -174,14 +170,11 @@ export default function App() {
   const [version, setVersion] = useState(0);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<{ message: string; duration: number } | null>(null);
-  const [pinned, setPinned] = useState(() => readViewPreference('disk-sidebar-pinned') !== 'false');
-  const [hover, setHover] = useState(false);
   const [caption, setCaption] = useState({ hovered: 0, pressed: 0 });
   const [maximized, setMaximized] = useState(false);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [cleanupPreview, setCleanupPreview] = useState<{ id: string; value: Plan } | null>(null);
   const seenJobs = useRef(new Set<string>());
-  const leaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const overviewGeneration = useRef(0);
   const run = useCallback((operation: () => Promise<unknown>) => {
     void operation().catch((reason) => setError(message(reason)));
@@ -282,9 +275,6 @@ export default function App() {
     [],
   );
   useEffect(() => {
-    saveViewPreference('disk-sidebar-pinned', String(pinned));
-  }, [pinned]);
-  useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(null), notice.duration);
     return () => clearTimeout(timer);
@@ -312,15 +302,140 @@ export default function App() {
     [run],
   );
   const exportCurrent = () => run(() => bridge().export('snapshot', {}));
-  const busy = activeJobs.some((job) => job.kind !== 'snapshot-save');
-  const expanded = pinned || hover || taskOpen;
+  const busy = requesting || activeJobs.some((job) => job.kind !== 'snapshot-save');
+  const currentRoot = overview?.current?.roots[0]?.match(/^[A-Za-z]:\\/)?.[0];
+  const selectedRoot =
+    driveRoot || currentRoot || overview?.drives.find((d) => d.ready)?.root || '';
+  const currentId = overview?.current?.id;
+  const scope = resultScope(overview?.current ?? null, selectedRoot);
+  const scopedOverview =
+    overview && !scope.sameDisk && overview.current ? { ...overview, current: null } : overview;
+  useLayoutEffect(() => {
+    if (page === previousPage.current || !main.current || !overview) return;
+    previousPage.current = page;
+    const region = main.current;
+    region.scrollTop = 0;
+    const body = region.querySelector<HTMLElement>('.page-slot:not([hidden]) > .page-body');
+    if (body) body.scrollTop = 0;
+    const target =
+      page === 'home' && source.current
+        ? document.querySelector<HTMLElement>(
+            '[data-testid="' + CSS.escape(source.current) + '"]:not(:disabled)',
+          )
+        : null;
+    (target ?? region).focus({ preventScroll: true });
+    if (page === 'home') source.current = null;
+  }, [page, overview]);
+  useEffect(() => {
+    if (currentRoot) setDriveRoot(currentRoot);
+  }, [currentId, currentRoot]);
+  const scanDrive = (root: string, authorize = false) => {
+    const drive = overview?.drives.find((d) => d.root === root && d.ready);
+    if (!drive || busy || scanLock.current) return;
+    const fast =
+      drive.format.toUpperCase() === 'NTFS' &&
+      (authorize || overview?.scanAuthorization?.state === 'ready');
+    setDriveRoot(root);
+    scanLock.current = true;
+    setRequesting(true);
+    run(async () => {
+      try {
+        await call('scan.start', { roots: [root], fast, authorize: fast && authorize });
+        setPage((p) => (p === 'home' ? 'analysis' : p));
+      } finally {
+        scanLock.current = false;
+        setRequesting(false);
+      }
+    });
+  };
+  useEffect(() => {
+    const onEscape = (e: KeyboardEvent) => {
+      if (
+        e.key !== 'Escape' ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        page === 'home' ||
+        taskOpen ||
+        plan ||
+        document.querySelector(
+          'dialog[open], [role=dialog]:not([popover]), [popover]:popover-open, [role=listbox], [data-state=open]',
+        )
+      )
+        return;
+      if (e.target instanceof Element && e.target.closest('input,textarea,[contenteditable]'))
+        return;
+      setPage('home');
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [page, plan, taskOpen]);
   useEffect(() => setTaskOpen(false), [page]);
   return (
-    <div className={`app-shell ${pinned ? 'pinned' : 'unpinned'}`}>
+    <div
+      className="app-shell cn-suite"
+      data-theme={theme}
+      onClickCapture={(event) => {
+        if (page !== 'home' || !(event.target instanceof Element)) return;
+        const button = event.target.closest('button');
+        if (button)
+          source.current = button.closest('.disk-corner')
+            ? 'nav-tasks'
+            : (button.dataset.testid ?? null);
+      }}
+    >
       <header className="titlebar">
-        <img src="./icon.png" alt="" />
+        {page !== 'home' && <BackHome onClick={() => setPage('home')} />}
+        <img
+          src={theme === 'dark' ? './title-dark.png' : './title.png'}
+          srcSet={
+            theme === 'dark'
+              ? './title-dark.png 1x, ./icon-dark.png 2x'
+              : './title.png 1x, ./icon.png 2x'
+          }
+          alt=""
+        />
         <span>DiskManager</span>
         {window.diskManager?.startup.qa && <small>测试</small>}
+        <div className="disk-tools">
+          <aside className="disk-corner" aria-label="任务进度">
+            {' '}
+            <TaskCenter
+              flows={taskCenter.sorted}
+              suggested={taskCenter.suggested}
+              activeCount={taskCenter.activeCount}
+              expandedSidebar
+              open={taskOpen}
+              onOpenChange={setTaskOpen}
+              acknowledge={acknowledgeTask}
+              cancel={cancelTask}
+              showAll={() => setPage('tasks')}
+              currentId={overview?.current?.id}
+              exportCurrent={exportCurrent}
+            />
+          </aside>
+          {page !== 'tasks' && (
+            <button
+              className="cn-plain"
+              data-testid="nav-tasks"
+              type="button"
+              onClick={() => setPage('tasks')}
+            >
+              <Activity aria-hidden="true" />
+              后台任务
+            </button>
+          )}
+          {page !== 'settings' && (
+            <button
+              className="cn-plain"
+              data-testid="nav-settings"
+              type="button"
+              onClick={() => setPage('settings')}
+            >
+              <SettingsIcon aria-hidden="true" />
+              设置
+            </button>
+          )}
+        </div>
         <WindowControls
           maximized={maximized}
           hovered={caption.hovered}
@@ -328,77 +443,13 @@ export default function App() {
           onAction={(action) => bridge().window(action)}
         />
       </header>
-      <aside
-        className={`sidebar ${expanded ? 'expanded' : ''}`}
-        onMouseEnter={() => {
-          if (leaveTimer.current) clearTimeout(leaveTimer.current);
-          setHover(true);
-        }}
-        onMouseLeave={(event) => {
-          if (event.currentTarget.querySelector(':focus-visible')) return;
-          leaveTimer.current = setTimeout(() => setHover(false), 150);
-        }}
-        onFocus={(event) => {
-          if (event.target.matches(':focus-visible')) setHover(true);
-        }}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) setHover(false);
-        }}
+      <main
+        ref={main}
+        className="main-content"
+        tabIndex={-1}
+        aria-label={pageNames[page]}
+        data-page={page}
       >
-        <nav aria-label="功能导航">
-          {navigation.map((item) => (
-            <button
-              key={item.id}
-              title={expanded ? undefined : item.name}
-              className={`nav-item ${page === item.id ? 'selected' : ''}`}
-              aria-current={page === item.id ? 'page' : undefined}
-              onClick={() => setPage(item.id)}
-            >
-              <item.icon size={18} strokeWidth={1.65} />
-              <span>{item.name}</span>
-            </button>
-          ))}
-        </nav>
-        <div className="sidebar-bottom">
-          <TaskCenter
-            flows={taskCenter.sorted}
-            suggested={taskCenter.suggested}
-            activeCount={taskCenter.activeCount}
-            expandedSidebar={expanded}
-            open={taskOpen}
-            onOpenChange={setTaskOpen}
-            acknowledge={acknowledgeTask}
-            cancel={cancelTask}
-            showAll={() => setPage('tasks')}
-            currentId={overview?.current?.id}
-            exportCurrent={exportCurrent}
-          />
-          <div className="sidebar-footer">
-            <button
-              title={expanded ? undefined : '设置'}
-              className={`nav-item ${page === 'settings' ? 'selected' : ''}`}
-              aria-current={page === 'settings' ? 'page' : undefined}
-              onClick={() => setPage('settings')}
-            >
-              <SettingsIcon size={18} strokeWidth={1.65} />
-              <span>设置</span>
-            </button>
-            {expanded && (
-              <button
-                className="pin-button"
-                aria-label={pinned ? '取消固定侧栏' : '固定侧栏'}
-                onClick={() => {
-                  setPinned((value) => !value);
-                  setHover(false);
-                }}
-              >
-                {pinned ? <PinOff size={17} /> : <Pin size={17} />}
-              </button>
-            )}
-          </div>
-        </div>
-      </aside>
-      <main className="main-content">
         {error && (
           <div className="error-banner" role="alert">
             <CircleAlert size={18} />
@@ -409,10 +460,25 @@ export default function App() {
           </div>
         )}
         {overview?.notice && <div className="notice-banner">{overview.notice}</div>}
-        {overview ? (
+        {overview && scopedOverview ? (
           <>
+            {page === 'home' && (
+              <StorageHome
+                overview={scopedOverview}
+                selected={selectedRoot}
+                choose={setDriveRoot}
+                navigate={setPage}
+                scan={scanDrive}
+                refresh={refresh}
+                busy={busy}
+                jobs={jobs}
+              />
+            )}
             <section className="page-slot" hidden={page !== 'analysis'}>
               <Analysis
+                driveRoot={selectedRoot}
+                setDriveRoot={setDriveRoot}
+                scanDrive={scanDrive}
                 overview={overview}
                 version={version}
                 run={run}
@@ -433,8 +499,9 @@ export default function App() {
             </section>
             <section className="page-slot" hidden={page !== 'duplicates'}>
               <DuplicateFiles
+                key={scopedOverview.current?.id ?? 'empty'}
                 openAnalysis={() => setPage('analysis')}
-                overview={overview}
+                overview={scopedOverview}
                 version={version}
                 run={run}
                 busy={busy}

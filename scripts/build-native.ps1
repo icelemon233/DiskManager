@@ -10,14 +10,14 @@ try {
 $publishTarget=[IO.Path]::GetFullPath((Join-Path $projectRoot 'native\publish'))
 $staging=[IO.Path]::GetFullPath((Join-Path $projectRoot ('.packaging\native-stage-'+[Guid]::NewGuid().ToString('N'))))
 function Assert-PublishIdle {
-  foreach($running in @(Get-Process -Name 'DiskManager.Native' -ErrorAction SilentlyContinue)) {
+  foreach($running in @(Get-Process -Name 'DiskManager 磁盘扫描','DiskManager.Native' -ErrorAction SilentlyContinue)) {
     if($running.Path -and $running.Path.StartsWith($publishTarget+'\',[StringComparison]::OrdinalIgnoreCase)) { throw '请先正常退出开发版 DiskManager 及其扫描任务，再构建原生后台。' }
   }
 }
 Assert-PublishIdle
 & $sdk publish (Join-Path $projectRoot 'native\DiskManager.Native.csproj') -c Release -p:Version=$version -o $staging
 if($LASTEXITCODE -ne 0){throw 'Native build failed.'}
-if((Get-Item -LiteralPath (Join-Path $staging 'DiskManager.Native.exe')).Length -lt 5000000){throw 'Expected a self-contained native bundle.'}
+if((Get-Item -LiteralPath (Join-Path $staging 'DiskManager 磁盘扫描.exe')).Length -lt 5000000){throw 'Expected a self-contained native bundle.'}
 Assert-PublishIdle
 $previous=Join-Path $projectRoot ('.packaging\native-previous-'+[Guid]::NewGuid().ToString('N'))
 foreach($target in @($staging,$previous)){

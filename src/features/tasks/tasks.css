@@ -312,7 +312,7 @@
   margin-top: 12px;
   font-size: 12px;
 }
-.task-popover .task-summary-time {
+.task-popover .task-summary-time:not([data-distinct='true']) {
   display: none;
 }
 .tasks-page .task-created {

@@ -65,6 +65,25 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
     await win.webContents.executeJavaScript(`(${expression}).click()`);
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
+  async function navigate(label) {
+    if (
+      await win.webContents.executeJavaScript("!!document.querySelector('[data-testid=back-home]')")
+    )
+      await click("document.querySelector('[data-testid=back-home]')");
+    await wait("!!document.querySelector('.cn-hub')");
+    if (label === '首页') return;
+    const cards = { 空间分析: 'nav-analysis', 清理: 'nav-cleanup', 重复文件: 'nav-duplicates' };
+    const expr = Object.hasOwn(cards, label)
+      ? "document.querySelector('[data-testid=" + cards[label] + "]')"
+      : `Array.from(document.querySelectorAll('.disk-tools button, .cn-summary button')).find(button => button.textContent.trim() === ${JSON.stringify(label)})`;
+    await wait('!!(' + expr + ')');
+    await click(expr);
+  }
+  async function reloadDrives() {
+    await navigate('首页');
+    await click("document.querySelector('[aria-label=刷新磁盘]')");
+    await navigate('空间分析');
+  }
   const metrics = [];
   const tooltipChecks = [];
   const copyChecks = [];
@@ -196,9 +215,7 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
         }
         return originalCall.call(this, method, params);
       };
-      await click(
-        "Array.from(document.querySelectorAll('.sidebar button')).find(button => button.textContent === '空间分析')",
-      );
+      await navigate('空间分析');
       await resizeForInput(1440, 940);
       await openDrives();
       await wait("document.querySelectorAll('[role=option]').length === 3");
@@ -274,7 +291,7 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
       await wait("document.querySelectorAll('.drive-list .drive').length === 3");
       if (
         await win.webContents.executeJavaScript(
-          "Array.from(document.querySelectorAll('.drive-list .drive')).some(button => !button.querySelector('.ellipsis').textContent.trim().startsWith(button.getAttribute('aria-label').replace('扫描 ', '')))",
+          "Array.from(document.querySelectorAll('.drive-list .drive')).some(button => !button.querySelector('.ellipsis').textContent.trim().startsWith(button.getAttribute('aria-label').replace('选择 ', '')))",
         )
       )
         throw new Error('Drive letters must remain visible before truncated volume labels');
@@ -286,17 +303,21 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
         throw new Error('Long volume label overflows its scan card');
       await capture('drive-empty');
       await click(
-        `Array.from(document.querySelectorAll('.drive-list .drive')).find(button => button.getAttribute('aria-label') === ${JSON.stringify('扫描 ' + firstRoot.slice(0, 2))})`,
+        `Array.from(document.querySelectorAll('.drive-list .drive')).find(button => button.getAttribute('aria-label') === ${JSON.stringify('选择 ' + firstRoot.slice(0, 2))})`,
       );
+      if (requests.length !== 1) throw new Error('Selecting a drive must never initiate a scan');
+      await wait(
+        `document.querySelector('.drive-list .drive[aria-pressed=true]')?.getAttribute('aria-label')===${JSON.stringify('选择 ' + firstRoot.slice(0, 2))}`,
+      );
+      await click(scanButton);
       if (
         requests.length !== 2 ||
         requests[1].roots.length !== 1 ||
         requests[1].roots[0] !== firstRoot
       )
-        throw new Error('Drive card did not scan its own volume');
+        throw new Error('Explicit scan did not target the selected drive');
       response = { ...response, drives: [] };
-      await openDrives();
-      await closeDrives();
+      await reloadDrives();
       await wait("document.querySelector('.analysis-empty h2')?.textContent === '未发现可用磁盘'");
       if (!(await win.webContents.executeJavaScript(`${scanButton}.disabled`)))
         throw new Error('Scan is enabled without a disk');
@@ -314,8 +335,7 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
       client.call = originalCall;
       if (await win.webContents.executeJavaScript("!!document.querySelector('[role=listbox]')"))
         await closeDrives();
-      await openDrives();
-      await closeDrives();
+      await reloadDrives();
     }
   }
   async function checkCopyFeedback(button, expectedPath, name, exerciseRetry = false) {
@@ -441,7 +461,7 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
     await fs.writeFile(path.join(output, name + '.png'), image.toPNG());
     const value = await win.webContents.executeJavaScript(`(() => {
       const box = selector => { const element = document.querySelector(selector); if (!element) return null; const r = element.getBoundingClientRect(); return {x:r.x,y:r.y,width:r.width,height:r.height,scrollWidth:element.scrollWidth,clientWidth:element.clientWidth}; };
-      return {titlebar:box('.titlebar'),sidebar:box('.sidebar'),main:box('.main-content'),page:box('.page-slot:not([hidden]) .page-body'),table:box('.tree-table-scroll'),map:box('.treemap'),error:document.querySelector('.error-banner')?.innerText,rows:document.querySelectorAll('.tree-grid-row[data-position]').length};
+      return {titlebar:box('.titlebar'),home:box('.cn-hub'),main:box('.main-content'),page:box('.page-slot:not([hidden]) .page-body'),table:box('.tree-table-scroll'),map:box('.treemap'),error:document.querySelector('.error-banner')?.innerText,rows:document.querySelectorAll('.tree-grid-row[data-position]').length};
     })()`);
     metrics.push({ name, bounds: win.getBounds(), ...value });
   }
@@ -454,11 +474,6 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
       path.dirname(fixture) !== path.dirname(directory)
     )
       throw new Error('Page audit requires an isolated integration fixture');
-    async function navigate(label) {
-      await click(
-        `Array.from(document.querySelectorAll('.sidebar button')).find(button => button.textContent === ${JSON.stringify(label)})`,
-      );
-    }
     async function closeDialog() {
       await click('document.querySelector(\'dialog button[aria-label="关闭对话框"]\')');
     }
@@ -593,6 +608,7 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
       if (errors.length) throw new Error('Progress QA found renderer errors');
     } else
       await require('./redesign-qa.cjs').runRedesignQa({
+        navigate,
         win,
         client,
         directory,
@@ -602,6 +618,7 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
       });
     return output;
   }
+  await navigate('空间分析');
   await wait(
     "!!document.querySelector('.tree-table-scroll') && !!document.querySelector('.tree-grid-row[data-position]')",
   );
@@ -683,9 +700,7 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
   await click('document.querySelector(\'button[aria-label="选择显示列"]\')');
   await capture('columns-dialog');
   await click('document.querySelector(\'dialog button[aria-label="关闭对话框"]\')');
-  await click(
-    "Array.from(document.querySelectorAll('.sidebar button')).find(button => button.textContent === '设置')",
-  );
+  await navigate('设置');
   win.setSize(1440, 940);
   await capture('settings-wide-light');
   await win.webContents.executeJavaScript(

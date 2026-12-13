@@ -3,13 +3,17 @@ const { createInterface } = require('node:readline');
 const { EventEmitter } = require('node:events');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
+const { existsSync } = require('node:fs');
 
 class NativeClient extends EventEmitter {
-  constructor(root, directory, applicationDirectory = root) {
+  constructor(root, directory, applicationDirectory = root, { allowLegacyName = false } = {}) {
     super();
     this.pending = new Map();
+    const helper = path.join(root, 'DiskManager 磁盘扫描.exe');
+    // The data migration test also runs the last installed version.
+    const exe = allowLegacyName && !existsSync(helper) ? path.join(root, 'DiskManager.Native.exe') : helper;
     this.child = spawn(
-      path.join(root, 'DiskManager.Native.exe'),
+      exe,
       ['--data-dir', directory, '--application-dir', applicationDirectory],
       {
         windowsHide: true,

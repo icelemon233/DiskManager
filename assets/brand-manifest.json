@@ -1,9 +1,9 @@
 {
   "product": "DiskManager",
   "variant": "disk-analyzer",
-  "source": "cinna-disk-source.png",
-  "sourceSha256": "4e78ecc2ebe82f4763e499cfcacb12faa95e30c63e76eb349025fdd21f0a68c7",
-  "masterSha256": "3e2b801c3b1e9741088f6f18d64f00757b94f56eb26ae36ec657b0b7a18590ad",
+  "source": "icon-master.png",
+  "sourceSha256": "cd31d5b0ec8a2699cf579616abfd839948decd14118b5aad4129a3a81a60ff72",
+  "masterSha256": "cd31d5b0ec8a2699cf579616abfd839948decd14118b5aad4129a3a81a60ff72",
   "sizes": [
     16,
     20,
@@ -12,7 +12,46 @@
     40,
     48,
     64,
+    96,
     128,
     256
-  ]
+  ],
+  "icons": {
+    "app": "DiskManager",
+    "version": "1.2.0",
+    "edition": "05",
+    "files": {
+      "app.ico": "f7e50f515a1dbb8fb73c77a8dac0d2014c72ce5a49cfea4e4c2edbc95c6a6024",
+      "1024.png": "cd31d5b0ec8a2699cf579616abfd839948decd14118b5aad4129a3a81a60ff72",
+      "512.png": "448bc5ef0c5989d6b6e6c080da8797fb2abbeabcaecc1cc17146ce83376483b4",
+      "16.png": "42e7dd41c0ce4dd85533fc96c93d108e1865edbf1d1ddd5c527280ea40dc9b77",
+      "20.png": "359f5ee43ef3cab849e7aaeecb15c78e69e81acebc34f902f8500242ab68e144",
+      "24.png": "f22fec49cebe4bd4958beded5c03c96623711048258311a934719cd512779331",
+      "32.png": "4b5917d325f1da73bda63c5da63e965738c21dc7457386b1d05ae452f06ffdd5",
+      "40.png": "a8b8394de253248dcd2d8b3531456c5c83068107cd7fc5214784e4e39f1e6598",
+      "48.png": "3a3a5985cb3595365c957052e5c197b26606d616f4e6c9c22182a2a3da3eb156",
+      "64.png": "f2e6cf9fb0def58bf6b1c3f2237e3f06dfc2561969c7a6b43e6b27a9b6f46210",
+      "96.png": "2cf10a7ee2526f1b3668488ea93d7b809b72714122124045b5ea8eb61d2cb46b",
+      "128.png": "78f7a51c9e80414964cb0d3ac687e097f69f3f0a40bd3855a2cb061efc98de63",
+      "256.png": "09086fcb0a3812e5dc25b1825e713bb8d2879e465573e93809a33fd5da2ab6d6"
+    },
+    "dark": {
+      "app": "DiskManager",
+      "version": "1.2.0",
+      "edition": "08",
+      "files": {
+        "app.ico": "3860d01faaeb1270f6db5bda3c10b9b3adc7b7f5fe768d38a9d7add0c1919025",
+        "16.png": "95dae9d17b1776c48ac5443ce2bec12912a05549b76ff63719eb45cbf1b88dfd",
+        "20.png": "c208ef7e0ce5b5bf19778c1424c7895c47e01843aa6202a25efc972601d42888",
+        "24.png": "adee0fddd7c033061c277f1295cb4d034f784d9f956a74e9d37bf5614fca5dfd",
+        "32.png": "6e1c3627d8b8bc21a60aec37835b05b43ec7ac77404370b8b77b86718ed25577",
+        "40.png": "1093fa09df262cfed080d06bcbfbcc20d6bd802b40caf9aefdf809424f6d425a",
+        "48.png": "01def21344d4467fa6b7c6532cb96d87af7b6cca848f575d8783fcaf50e2d456",
+        "64.png": "8c5c5cca1321050f78607fe8b89e9caa438aecd3fb746cf635992b0a5ca6d29f",
+        "96.png": "ad6d851231a71cb42f39063c3e5e4e7c01305aedd5eabc5e272549a0c8d652bf",
+        "128.png": "164fb19a7bdd5078b69960fea8e38f435b9cdee48584b8c565a7f3b3edeb600e",
+        "256.png": "b3ac8ee4de0a52a50e7f17f01b12427a42d00f6e45473c04876dc1aeb55cbcdc"
+      }
+    }
+  }
 }

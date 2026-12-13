@@ -7,11 +7,12 @@ export function progressValue(job: Job) {
   const measured = validCompleted && total != null && completed <= total;
   const percent =
     measured && job.state !== 'queued' ? Math.floor((completed / total) * 1000) / 10 : null;
+  const unit = job.kind === 'snapshot-save' ? '个索引项' : '项';
   const counts =
     measured && !['complete', 'queued'].includes(job.state)
-      ? `${completed.toLocaleString()} / ${total.toLocaleString()} 项`
+      ? `${completed.toLocaleString()} / ${total.toLocaleString()} ${unit}`
       : completed > 0 || job.total === 0
-        ? `${completed.toLocaleString()} 项`
+        ? `${completed.toLocaleString()} ${unit}`
         : '';
   return { completed, total, percent, counts };
 }

@@ -37,3 +37,35 @@ export function trendPositions(records: Snapshot[]) {
     y: maximum === minimum ? 50 : 82 - ((record.allocated - minimum) / (maximum - minimum)) * 64,
   }));
 }
+
+export function resultScope(snapshot: Snapshot | null, selected: string) {
+  const roots = snapshot?.roots ?? [];
+  const disks = roots.map((root) => root.match(/^[a-z]:\\/i)?.[0]?.toUpperCase());
+  const sameDisk =
+    !!selected && roots.length > 0 && disks.every((drive) => drive === selected.toUpperCase());
+  const whole = roots.length === 1 && roots[0].length === 3 && !!disks[0];
+  const partial = snapshot && !['complete', 'updated'].includes(snapshot.status);
+  const kind = snapshot?.imported
+    ? '导入快照'
+    : partial
+      ? '部分结果'
+      : roots.length > 1
+        ? '多位置结果'
+        : whole
+          ? '整盘结果'
+          : '目录结果';
+  const path =
+    roots.length > 1
+      ? shortPath(roots[0]) + ' 等 ' + roots.length + ' 个位置'
+      : shortPath(roots[0] ?? '');
+  return { sameDisk, whole, kind, path, completeDisk: whole && !snapshot?.imported && !partial };
+}
+
+export function taskTime(start: number, sameSecond: boolean, compact: boolean) {
+  if (start <= 0 || !Number.isFinite(start)) return '—';
+  const date = new Date(start);
+  const time = compact
+    ? date.toLocaleTimeString('zh-CN', { hour12: false })
+    : date.toLocaleString('zh-CN', { hour12: false });
+  return time + (sameSecond ? '.' + String(date.getMilliseconds()).padStart(3, '0') : '');
+}

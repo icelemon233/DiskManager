@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-async function runRedesignQa({ win, client, directory, wait, click, capture }) {
+async function runRedesignQa({ win, client, directory, wait, click, capture, navigate }) {
   const checks = [];
   const execute = (script) => win.webContents.executeJavaScript(script);
   const button = (scope, label) =>
@@ -11,7 +11,6 @@ async function runRedesignQa({ win, client, directory, wait, click, capture }) {
     ')).find(button=>button.textContent===' +
     JSON.stringify(label) +
     ')';
-  const navigate = (label) => click(button('.sidebar', label));
   const tab = (label) => click(button('.page-slot:not([hidden]) .tabs', label));
   const close = () =>
     click('document.querySelector(\'dialog[open] button[aria-label="关闭对话框"]\')');

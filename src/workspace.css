@@ -1090,8 +1090,8 @@
   }
   .duplicate-file {
     gap: 8px;
-    padding: 12px 0;
-    grid-template-columns: 16px minmax(0, 1fr) 80px 28px 28px;
+    padding: 12px 8px 12px 0;
+    grid-template-columns: 16px minmax(0, 1fr) 80px 32px 32px;
   }
   .duplicate-contents {
     padding-left: 8px;

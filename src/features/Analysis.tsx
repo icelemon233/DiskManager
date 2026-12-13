@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
+  Check,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -23,6 +24,7 @@ import {
   Download,
   Grid2X2,
 } from 'lucide-react';
+import { resultScope } from '../shared/presentation';
 import { readDimension, readViewPreference, saveViewPreference } from '../shared/viewPreferences';
 import { bridge, bytes, call, date, filename } from '../shared/api';
 import { Modal, Select, Splitter } from '../shared/components';
@@ -37,6 +39,9 @@ import type { Entry, Overview, Query, MapNode, Summary } from '../shared/types';
 type Run = (operation: () => Promise<unknown>) => void;
 
 export function Analysis({
+  driveRoot,
+  setDriveRoot,
+  scanDrive,
   overview,
   version,
   run,
@@ -44,6 +49,9 @@ export function Analysis({
   busy,
   refresh,
 }: {
+  driveRoot: string;
+  setDriveRoot: (root: string) => void;
+  scanDrive: (root: string, authorize?: boolean) => void;
   overview: Overview;
   version: number;
   run: Run;
@@ -51,10 +59,6 @@ export function Analysis({
   busy: boolean;
   refresh: () => void;
 }) {
-  const currentDriveRoot = overview.current?.roots[0]?.match(/^[A-Za-z]:\\/)?.[0];
-  const [driveRoot, setDriveRoot] = useState(
-    () => currentDriveRoot ?? overview.drives.find((drive) => drive.ready)?.root ?? '',
-  );
   const selectedDrive = overview.drives.find(
     (drive) => drive.root.toLowerCase() === driveRoot.toLowerCase(),
   );
@@ -146,12 +150,6 @@ export function Analysis({
     saveViewPreference('disk-table-height', String(tableHeight));
   }, [tableHeight]);
   const scopeKey = overview.current?.roots.join('|') ?? '';
-  useEffect(() => {
-    if (currentDriveRoot) setDriveRoot(currentDriveRoot);
-  }, [scopeKey, currentDriveRoot]);
-  useEffect(() => {
-    if (!driveRoot) setDriveRoot(overview.drives.find((drive) => drive.ready)?.root ?? '');
-  }, [overview.drives, driveRoot]);
   const scanRoots = useMemo(() => overview.current?.roots ?? [], [scopeKey]);
   const folderRoot = scanRoots.find((root) => folder?.toLowerCase().startsWith(root.toLowerCase()));
   const folderLabel =
@@ -237,11 +235,6 @@ export function Analysis({
   }
   const authorized = overview.scanAuthorization?.state === 'ready';
   const supportsFast = selectedDrive?.ready && selectedDrive.format?.toUpperCase() === 'NTFS';
-  function scanDrive(root: string, authorize = false) {
-    if (busy || !overview.drives.some((drive) => drive.root === root && drive.ready)) return;
-    setDriveRoot(root);
-    run(() => call('scan.start', { roots: [root], fast: authorized || authorize, authorize }));
-  }
   function changeMode(files: boolean) {
     if (files === filesMode && !criteria) return;
     if (tableOnly) displayLayout('table');
@@ -265,7 +258,13 @@ export function Analysis({
   const rootDrives = overview.drives.filter((d) =>
     scanRoots.some((root) => root.toLowerCase().startsWith(d.root.toLowerCase())),
   );
-  const wholeVolumes = scanRoots.length > 0 && scanRoots.every((root) => root.length === 3);
+  const scope = resultScope(overview.current, driveRoot);
+  const target = selectedDrive?.root.slice(0, 2);
+  const showCapacity =
+    scope.sameDisk &&
+    scope.completeDisk &&
+    rootDrives.some((drive) => drive.ready && drive.total > 0);
+  const sourceLabel = !scope.sameDisk ? '上次' + scope.kind : scope.kind;
   const mapElement = (
     <Treemap
       ref={map}
@@ -332,19 +331,21 @@ export function Analysis({
     <div className="analysis-page" data-empty={!overview.current}>
       <div className="toolbar">
         {!overview.current && <h1>空间分析</h1>}
-        <div className="drive-selector">
-          <Select
-            label={driveOptions.length ? '扫描磁盘' : '无可用磁盘'}
-            value={selectedDrive?.root ?? driveRoot}
-            onChange={setDriveRoot}
-            options={driveOptions}
-            disabled={busy}
-            onOpenChange={(open) => {
-              if (open) refresh();
-            }}
-            icon={<HardDrive size={18} />}
-          />
-        </div>
+        {overview.current && (
+          <div className="drive-selector">
+            <Select
+              label={driveOptions.length ? '扫描目标' : '无可用磁盘'}
+              value={selectedDrive?.root ?? driveRoot}
+              onChange={setDriveRoot}
+              options={driveOptions}
+              disabled={busy}
+              onOpenChange={(open) => {
+                if (open) refresh();
+              }}
+              icon={<HardDrive size={18} />}
+            />
+          </div>
+        )}
         <button
           className="primary"
           disabled={!selectedDrive?.ready || busy}
@@ -352,11 +353,12 @@ export function Analysis({
         >
           <Play size={16} />
           {authorized && supportsFast ? '快速扫描' : '扫描'}
+          {target ? ' ' + target : ''}
         </button>
         {supportsFast && !authorized && (
           <button
             className="fast-scan"
-            title="仅本次运行授权读取 NTFS 文件索引"
+            title={'仅本次运行授权读取 ' + target + ' NTFS 文件索引'}
             disabled={busy || overview.scanAuthorization?.state === 'waiting'}
             onClick={() => scanDrive(selectedDrive.root, true)}
           >
@@ -370,7 +372,7 @@ export function Analysis({
               <Search size={17} />
               <input
                 aria-label="搜索名称或路径"
-                placeholder="搜索名称或路径"
+                placeholder="在结果中搜索名称或路径"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
               />
@@ -466,12 +468,14 @@ export function Analysis({
           <div className="drive-list">
             {overview.drives.map((drive) => (
               <button
+                type="button"
                 key={drive.root}
                 disabled={!drive.ready || busy}
                 className="drive"
                 data-full={drive.total > 0 && drive.free / drive.total < 0.1}
-                aria-label={`扫描 ${drive.root.slice(0, 2)}`}
-                onClick={() => scanDrive(drive.root)}
+                aria-label={`选择 ${drive.root.slice(0, 2)}`}
+                aria-pressed={drive.root === selectedDrive?.root}
+                onClick={() => setDriveRoot(drive.root)}
               >
                 <span>
                   <HardDrive size={20} />
@@ -481,7 +485,9 @@ export function Analysis({
                   >
                     {drive.root.slice(0, 2)} {drive.label || '本地磁盘'}
                   </span>
-                  <Play size={16} className="push-right" />
+                  {drive.root === selectedDrive?.root && (
+                    <Check aria-hidden="true" size={17} className="push-right" />
+                  )}
                 </span>
                 {drive.ready && drive.total > 0 && (
                   <strong>
@@ -506,6 +512,10 @@ export function Analysis({
               </button>
             ))}
           </div>
+          <button type="button" className="cn-plain" onClick={refresh}>
+            <RefreshCw aria-hidden="true" />
+            刷新磁盘
+          </button>
         </div>
       ) : (
         <>
@@ -536,20 +546,22 @@ export function Analysis({
                 <span>文件夹</span>
                 <strong>{totals?.folderCount?.toLocaleString() ?? '—'}</strong>
               </div>
-              {rootDrives.some((drive) => drive.ready && drive.total > 0) && (
+              {showCapacity ? (
                 <CapacityBar
                   total={rootDrives.reduce((sum, drive) => sum + drive.total, 0)}
                   free={rootDrives.reduce((sum, drive) => sum + drive.free, 0)}
-                  scanned={
-                    wholeVolumes && !overview.current.imported
-                      ? overview.current.allocated
-                      : undefined
-                  }
+                  scanned={overview.current.allocated}
                 />
+              ) : (
+                <div className="result-origin" data-mismatch={!scope.sameDisk}>
+                  <span>{sourceLabel}</span>
+                  <strong title={scanRoots.join('、')}>{scope.path}</strong>
+                </div>
               )}
             </div>
           )}
-          <div className="breadcrumb-row">
+          <div className="breadcrumb-row" data-mismatch={!scope.sameDisk}>
+            {criteria && <span className="source-kind">{sourceLabel}</span>}
             <button
               className="icon-button"
               disabled={!folder}
@@ -569,7 +581,11 @@ export function Analysis({
               title={scanRoots.join('、')}
               onClick={() => setFolder(null)}
             >
-              {scanRoots.length === 1 ? filename(scanRoots[0]) : '扫描范围'}
+              {criteria || !scope.sameDisk
+                ? scope.path
+                : scanRoots.length === 1
+                  ? filename(scanRoots[0])
+                  : '扫描范围'}
             </button>
             {folder && (
               <>
@@ -587,7 +603,7 @@ export function Analysis({
             )}
             <button
               className="icon-button push-right"
-              title="刷新当前目录"
+              title={'刷新当前目录 ' + (folder ?? scanRoots.join('、'))}
               aria-label="刷新当前目录"
               disabled={busy || overview.current.imported}
               onClick={() =>

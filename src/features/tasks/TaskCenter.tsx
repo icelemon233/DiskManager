@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { Job } from '../../shared/types';
+import { taskLabels } from './taskLabels';
 import { progressValue } from '../../shared/progress';
 import { TaskDetails, TaskIcon } from './TaskDetails';
 import { taskStatus, taskTitle, type TaskFlow } from './model';
@@ -54,10 +55,9 @@ export function TaskCenter({
   function position() {
     if (!popup.current || !button.current || !popup.current.matches(':popover-open')) return;
     const anchor = button.current.getBoundingClientRect();
-    const sidebar = button.current.closest('aside')!.getBoundingClientRect();
     const size = popup.current.getBoundingClientRect();
-    popup.current.style.left = `${Math.max(8, Math.min(sidebar.right + 8, innerWidth - size.width - 8))}px`;
-    popup.current.style.top = `${Math.max(52, Math.min(anchor.bottom - size.height, innerHeight - size.height - 8))}px`;
+    popup.current.style.left = `${Math.max(8, Math.min(anchor.right - size.width, innerWidth - size.width - 8))}px`;
+    popup.current.style.top = `${Math.max(52, Math.min(anchor.bottom + 8, innerHeight - size.height - 8))}px`;
   }
   useLayoutEffect(position, [open, expandedSidebar, detailId, flows]);
   useEffect(() => {
@@ -94,6 +94,8 @@ export function TaskCenter({
         ? 1
         : Number(b.active) - Number(a.active) || b.root.started - a.root.started,
   );
+  const listed = content.slice(0, 10);
+  const times = taskLabels(listed, true);
   return (
     <div className="sidebar-task" data-state={selected.state}>
       <button
@@ -187,10 +189,11 @@ export function TaskCenter({
           <span className="muted">{activeCount > 0 ? `${activeCount} 项未结束` : ''}</span>
         </div>
         <div className="task-popover-list">
-          {content.slice(0, 10).map((flow) => (
+          {listed.map((flow) => (
             <TaskDetails
               key={flow.id}
               flow={flow}
+              timeLabel={times.get(flow.id)}
               expanded={open && detailId === flow.id}
               toggle={() => setDetailId((value) => (value === flow.id ? null : flow.id))}
               visible={open}

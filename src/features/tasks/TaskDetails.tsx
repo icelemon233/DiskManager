@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef } from 'react';
-import { date } from '../../shared/api';
+import { taskTime } from '../../shared/presentation';
 import { progressValue } from '../../shared/progress';
 import { TaskProgress } from '../../shared/TaskProgress';
 import type { Job } from '../../shared/types';
@@ -62,6 +62,7 @@ export function TaskDetails({
   acknowledge,
   cancel,
   currentId,
+  timeLabel,
   exportCurrent,
 }: {
   flow: TaskFlow;
@@ -71,6 +72,7 @@ export function TaskDetails({
   acknowledge: (job: Job) => void;
   cancel: (job: Job) => void;
   currentId?: string;
+  timeLabel?: string;
   exportCurrent?: () => void;
 }) {
   const unread = flow.unread.map((job) => job.id).join('|');
@@ -155,7 +157,13 @@ export function TaskDetails({
             </strong>
             {!(expanded && multiple) && <small>{taskStatus(flow)}</small>}
           </span>
-          <time className="task-summary-time muted">{date(flow.root.started)}</time>
+          <time
+            className="task-summary-time muted"
+            title={taskTime(flow.root.started, true, false)}
+            data-distinct={!!timeLabel}
+          >
+            {timeLabel ?? taskTime(flow.root.started, false, false)}
+          </time>
           <ChevronRight size={16} className={expanded ? 'expanded-chevron' : ''} />
         </button>
         {canCancel(flow) && (

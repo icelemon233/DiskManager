@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { shortPath, recordTime, trendPositions } from '../src/shared/presentation.ts';
+import {
+  resultScope,
+  taskTime,
+  shortPath,
+  recordTime,
+  trendPositions,
+} from '../src/shared/presentation.ts';
 
 test('relative display keeps parent paths distinct and respects directory boundaries', () => {
   const roots = ['D:\\需求\\归档\\'];
@@ -41,4 +47,24 @@ test('the scan root is distinguishable from its contents in history differences'
   assert.equal(shortPath(root, [root]), '用户文件');
   assert.equal(shortPath(root + '\\', [root]), '用户文件');
   assert.equal(shortPath('D:\\', ['D:\\']), 'D:');
+});
+
+test('selected scan target never re-labels an existing drive, folder or imported snapshot', () => {
+  const folder = { roots: ['D:\\sample\\archive'], status: 'complete', imported: false };
+  const info = resultScope(folder, 'C:\\');
+  assert.equal(info.sameDisk, false);
+  assert.equal(info.path, 'D:\\sample\\archive');
+  assert.equal(info.kind, '目录结果');
+  assert.equal(info.completeDisk, false);
+  assert.equal(resultScope(folder, 'd:\\').sameDisk, true);
+  const disk = { ...folder, roots: ['D:\\'] };
+  assert.equal(resultScope(disk, 'D:\\').completeDisk, true);
+  assert.equal(resultScope({ ...disk, status: 'partial' }, 'D:\\').completeDisk, false);
+  assert.equal(resultScope({ ...disk, imported: true }, 'D:\\').kind, '导入快照');
+  assert.equal(resultScope({ ...disk, roots: ['D:\\', 'C:\\'] }, 'C:\\').sameDisk, false);
+  assert.equal(resultScope(null, 'C:\\').sameDisk, false);
+});
+test('same-second tasks have distinct compact timestamps', () => {
+  assert.notEqual(taskTime(1700000000010, true, true), taskTime(1700000000011, true, true));
+  assert.equal(taskTime(0, true, true), '—');
 });
