@@ -19,7 +19,7 @@ internal sealed record FileEntry(
     public bool Reparse => (Attributes & 0x400u) != 0;
 }
 
-internal sealed record ScanRequest(string[] Roots, bool Fast = true);
+internal sealed record ScanRequest(string[] Roots, bool Fast = true, bool Authorize = false);
 internal sealed record QueryRequest(
     string? Snapshot = null, string? Parent = null, string Search = "", string Extension = "",
     long MinSize = 0, long? MaxSize = null, long? Before = null, long? After = null,
@@ -43,6 +43,14 @@ internal sealed class Job(string kind)
     public string Kind { get; } = kind;
     public string State { get; set; } = "running";
     public string Phase { get; set; } = "准备";
+    public string? ParentId { get; init; }
+    public string[] ChildIds { get; set; } = [];
+    public string[]? Roots { get; set; }
+    public string? SnapshotId { get; set; }
+    public long? AnalysisMs { get; set; }
+    public long? Finished { get; set; }
+    public bool Acknowledged { get; set; }
+    public bool Superseded { get; set; }
     public long Completed
     {
         get; set;
@@ -70,7 +78,7 @@ internal sealed class Job(string kind)
     }
     public List<MftReadStatistics> MftStatistics { get; } = [];
     public CancellationTokenSource Cancellation { get; } = new();
-    public object Public(bool includeResult = false) => new { Id, Kind, State, Phase, Completed, Total, Issues, Error, Result = includeResult ? Result : null, Started };
+    public object Public(bool includeResult = false) => new { Id, Kind, State, Phase, Completed, Total, Issues, Error, Result = includeResult ? Result : null, Started, ParentId, ChildIds, Roots, SnapshotId, AnalysisMs, Finished, Acknowledged, Superseded };
 }
 
 internal static class Paths

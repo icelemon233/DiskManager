@@ -38,24 +38,31 @@ class NativeClient extends EventEmitter {
       if (message.error) pending.reject(new Error(message.error));
       else pending.resolve(message.result);
     });
-    const fail = (error) => {
+    const fail = (error = new Error(diagnostic || '本机服务连接已断开，请重新打开应用。')) => {
+      if (this.offlineError) return;
+      this.offlineError = error;
       for (const pending of this.pending.values()) {
         clearTimeout(pending.timer);
-        pending.reject(error);
+        pending.reject(this.offlineError);
       }
       this.pending.clear();
-      this.emit('offline', error.message);
+      this.emit('offline', this.offlineError.message);
     };
+    this.fail = fail;
+    this.child.stdin.on('error', () => fail());
     this.child.on('error', fail);
     this.child.on('exit', (code) =>
       fail(new Error(diagnostic || `本机服务已关闭（${code}）。请重新打开应用。`)),
     );
   }
   call(method, params = {}) {
-    if ((this.closing && method !== 'shutdown.prepare') || !this.child.stdin.writable)
+    if (!this.child.stdin.writable) this.fail();
+    if (this.offlineError) return Promise.reject(this.offlineError);
+    if (this.closing && method !== 'shutdown.prepare')
       return Promise.reject(new Error('本机服务正在退出。'));
     const id = randomUUID();
     return new Promise((resolve, reject) => {
+      const json = JSON.stringify({ id, method, params });
       const timer = setTimeout(
         () => {
           this.pending.delete(id);
@@ -64,21 +71,56 @@ class NativeClient extends EventEmitter {
         method === 'shutdown.prepare' ? 600000 : 150000,
       );
       this.pending.set(id, { resolve, reject, timer });
-      this.child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+      try {
+        this.child.stdin.write(json + '\n', (error) => {
+          if (error) this.fail();
+        });
+      } catch {
+        this.fail();
+      }
     });
   }
   close() {
     if (this.closePromise) return this.closePromise;
     this.closing = true;
     this.closePromise = (async () => {
-      if (this.child.exitCode !== null) return;
+      if (
+        this.child.exitCode !== null ||
+        this.child.signalCode !== null ||
+        (this.offlineError && this.child.pid === undefined)
+      )
+        return;
       try {
         await this.call('shutdown.prepare');
+        if (this.child.exitCode !== null || this.child.signalCode !== null) {
+          if (this.child.exitCode === 0) return;
+          throw new Error('本机服务退出异常，请检查操作记录。');
+        }
+        if (this.offlineError) throw this.offlineError;
         await new Promise((resolve, reject) => {
-          this.child.once('exit', (code) =>
-            code === 0 ? resolve() : reject(new Error('本机服务退出异常，请检查操作记录。')),
-          );
-          this.child.stdin.end();
+          const cleanup = () => {
+            this.off('offline', onOffline);
+            this.child.off('exit', onExit);
+          };
+          const onOffline = () => {
+            if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+            cleanup();
+            reject(this.offlineError);
+          };
+          const onExit = (code) => {
+            cleanup();
+            if (code === 0) resolve();
+            else reject(new Error('本机服务退出异常，请检查操作记录。'));
+          };
+          this.on('offline', onOffline);
+          this.child.once('exit', onExit);
+          try {
+            this.child.stdin.end();
+          } catch (error) {
+            this.fail();
+            cleanup();
+            reject(this.offlineError ?? error);
+          }
         });
       } catch (error) {
         this.closing = false;

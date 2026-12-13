@@ -66,9 +66,23 @@ try {
   const alias = path.join(fixture, 'Projects', 'hardlink.bin');
   await fs.copyFile(original, duplicate);
   await fs.link(original, alias);
-  const first = (await job('scan.start', { roots: [fixture], fast: false })).result;
+  const firstTask = await job('scan.start', { roots: [fixture], fast: false });
+  const first = firstTask.result;
+  assert.equal(firstTask.childIds.length, 1);
+  assert.equal(firstTask.snapshotId, first.id);
+  const firstSave = await client.call('jobs.result', { id: firstTask.childIds[0] });
+  assert.equal(firstSave.parentId, firstTask.id);
+  assert.equal(firstSave.snapshotId, first.id);
+  assert.deepEqual(firstSave.roots, [fixture]);
+  assert.equal(firstTask.analysisMs, first.durationMs);
+  checked('explicit scan and save association');
   assert.equal(first.count, 62);
   let summary = await client.call('summary');
+  assert.equal(summary.folderCount, 5);
+  assert.equal(
+    (await client.call('summary', { scope: path.join(fixture, 'Projects') })).folderCount,
+    0,
+  );
   let roots = await client.call('query', { parent: '' });
   assert.equal(roots.count, 1);
   assert.equal(roots.rows[0].file.path, fixture);
@@ -115,6 +129,10 @@ try {
   checked('wildcard, regex and extension filters');
   await job('duplicates.start', {});
   const groups = await client.call('duplicates.list');
+  assert.equal(
+    groups.recoverable,
+    groups.rows.reduce((sum, group) => sum + group.recoverable, 0),
+  );
   assert.equal(groups.count, 1);
   assert.equal(groups.rows[0].files.length, 2);
   await assert.rejects(
@@ -210,6 +228,7 @@ try {
   try {
     assert.equal((await reopened.call('overview')).current.id, finalScan.id);
     assert.equal((await reopened.call('summary')).count, finalScan.count);
+    assert.equal((await reopened.call('summary')).folderCount, 5);
     assert.ok((await reopened.call('history.list')).some((item) => item.id === finalScan.id));
   } finally {
     await reopened.close();

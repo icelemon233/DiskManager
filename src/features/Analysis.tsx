@@ -17,16 +17,21 @@ import {
   Play,
   RefreshCw,
   Search,
+  Shield,
   Trash2,
   X,
   Download,
   Grid2X2,
 } from 'lucide-react';
+import { readDimension, readViewPreference, saveViewPreference } from '../shared/viewPreferences';
 import { bridge, bytes, call, date, filename } from '../shared/api';
 import { Modal, Select, Splitter } from '../shared/components';
+import { ActionMenu } from '../shared/Overlays';
+import { CapacityBar } from '../shared/CapacityBar';
+import { TypeSummary } from '../shared/TypeSummary';
 import { TreeTable } from '../shared/TreeTable';
 import { TypesDialog } from '../shared/TypesDialog';
-import { Treemap, extensionColor, type TreemapHandle } from '../shared/Treemap';
+import { Treemap, type TreemapHandle } from '../shared/Treemap';
 import type { Entry, Overview, Query, MapNode, Summary } from '../shared/types';
 
 type Run = (operation: () => Promise<unknown>) => void;
@@ -66,7 +71,7 @@ export function Analysis({
     });
   const [folder, setFolder] = useState<string | null>(null);
   const [layout, setLayout] = useState<'table' | 'map'>(() =>
-    localStorage.getItem('disk-layout') === 'map' ? 'map' : 'table',
+    readViewPreference('disk-layout') === 'map' ? 'map' : 'table',
   );
   const [metric, setMetric] = useState<'allocated' | 'size'>('allocated');
   const [search, setSearch] = useState('');
@@ -81,10 +86,11 @@ export function Analysis({
   const [allFiles, setAllFiles] = useState(false);
   const [sort, setSort] = useState('allocated');
   const [descending, setDescending] = useState(true);
-  const [mapNodes, setMapNodes] = useState<MapNode[]>([]);
-  const summaryKey = `${overview.current?.id ?? ''}|${folder ?? ''}`;
+  const [mapResult, setMapResult] = useState<{ key: string; value: MapNode[] } | null>(null);
+  const summaryKey = `${overview.current?.id ?? ''}|${folder ?? ''}|${metric}`;
   const [summaryResult, setSummaryResult] = useState<{ key: string; value: Summary } | null>(null);
   const summary = summaryResult?.key === summaryKey ? summaryResult.value : null;
+  const mapNodes = mapResult?.key === summaryKey ? mapResult.value : [];
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [selectionTotals, setSelectionTotals] = useState({
     count: 0,
@@ -95,11 +101,23 @@ export function Analysis({
   const [detail, setDetail] = useState<Entry | null>(null);
   const [rename, setRename] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [tableWidth, setTableWidth] = useState(() => readDimension('disk-table-width', 0));
+  const workspace = useRef<HTMLDivElement>(null);
+  const [workspaceWidth, setWorkspaceWidth] = useState(1100);
+  useEffect(() => {
+    const observer = new ResizeObserver((entries) =>
+      setWorkspaceWidth(entries[0].contentRect.width),
+    );
+    if (workspace.current) observer.observe(workspace.current);
+    return () => observer.disconnect();
+  }, [overview.current?.id]);
+  useEffect(() => {
+    saveViewPreference('disk-table-width', String(tableWidth));
+  }, [tableWidth]);
   const [mapExpanded, setMapExpanded] = useState(false);
   const [mapVisible, setMapVisible] = useState(true);
-  const [tableHeight, setTableHeight] = useState(
-    Number(localStorage.getItem('disk-table-height')) || 310,
-  );
+  const [tableHeight, setTableHeight] = useState(() => readDimension('disk-table-height', 360));
   const map = useRef<TreemapHandle>(null);
   const selectedKey = [...selected].sort().join('|');
   useEffect(() => {
@@ -122,10 +140,10 @@ export function Analysis({
     return () => clearTimeout(timer);
   }, [search]);
   useEffect(() => {
-    localStorage.setItem('disk-layout', layout);
+    saveViewPreference('disk-layout', layout);
   }, [layout]);
   useEffect(() => {
-    localStorage.setItem('disk-table-height', String(tableHeight));
+    saveViewPreference('disk-table-height', String(tableHeight));
   }, [tableHeight]);
   const scopeKey = overview.current?.roots.join('|') ?? '';
   useEffect(() => {
@@ -147,12 +165,26 @@ export function Analysis({
   useEffect(() => {
     setSelected(new Set());
     setDetail(null);
-  }, [debouncedSearch, extension, minSize, before, allFiles, mode]);
+    setDetailsOpen(false);
+  }, [folder, search, debouncedSearch, extension, minSize, before, allFiles, mode]);
   useEffect(() => {
     setSelected(new Set());
     setDetail(null);
   }, [overview.current?.id]);
-  const filesMode = allFiles || !!(debouncedSearch || extension || minSize || before);
+  const criteria = Boolean(search || debouncedSearch || extension || minSize || before);
+  const filesMode = allFiles || criteria;
+  const tableOnly = criteria || filters;
+  const compactMap = !tableOnly && layout === 'map' && workspaceWidth < 960;
+  const showMapOnly = !tableOnly && (mapExpanded || compactMap);
+  const showMap = !tableOnly && (mapVisible || compactMap);
+  function displayLayout(next: 'map' | 'table') {
+    setLayout(next);
+    setMapExpanded(false);
+    if (next === 'map') {
+      setMapVisible(true);
+      setFilters(false);
+    }
+  }
   const query = useMemo<Query>(
     () => ({
       parent: filesMode ? null : (folder ?? ''),
@@ -160,8 +192,8 @@ export function Analysis({
       search: debouncedSearch,
       extension,
       minSize: Number(minSize || 0) * 1024 ** 2,
-      before: before ? new Date(`${before}T23:59:59`).getTime() : null,
-      sort,
+      before: before ? new Date(`${before}T23:59:59.999`).getTime() : null,
+      sort: filesMode && ['count', 'folders'].includes(sort) ? 'allocated' : sort,
       descending,
       limit: 200,
       filesOnly: filesMode,
@@ -174,11 +206,11 @@ export function Analysis({
     if (!overview.current) return;
     let active = true;
     Promise.all([
-      call<Summary>('summary', { scope: folder }).then((value) => {
+      call<Summary>('summary', { scope: folder, metric }).then((value) => {
         if (active) setSummaryResult({ key: summaryKey, value });
       }),
       call<MapNode[]>('treemap', { scope: folder, metric }).then((nodes) => {
-        if (active) setMapNodes(nodes);
+        if (active) setMapResult({ key: summaryKey, value: nodes });
       }),
     ]).catch((error) => {
       if (active) run(() => Promise.reject(error));
@@ -203,41 +235,60 @@ export function Analysis({
   function plan(action: string, destination?: string, name?: string) {
     return call('operations.plan', { action, paths: [...selected], destination, name });
   }
-  function scanDrive(root: string) {
+  const authorized = overview.scanAuthorization?.state === 'ready';
+  const supportsFast = selectedDrive?.ready && selectedDrive.format?.toUpperCase() === 'NTFS';
+  function scanDrive(root: string, authorize = false) {
     if (busy || !overview.drives.some((drive) => drive.root === root && drive.ready)) return;
     setDriveRoot(root);
-    run(() => call('scan.start', { roots: [root], fast: true }));
+    run(() => call('scan.start', { roots: [root], fast: authorized || authorize, authorize }));
   }
   function changeMode(files: boolean) {
+    if (files === filesMode && !criteria) return;
+    if (tableOnly) displayLayout('table');
     setAllFiles(files);
     setSearch('');
+    setFilters(false);
+    setDebouncedSearch('');
     setExtension('');
     setMinSize('');
     setBefore('');
-    setFolder(null);
+    if (!files) setFolder(null);
     setDetail(null);
     setSelected(new Set());
   }
   function sortColumn(column: string) {
     setSort(column);
-    setDescending(sort === column ? !descending : true);
+    setDescending(query.sort === column ? !descending : true);
   }
   const totals = summary ?? (folder ? null : overview.current);
   const allocated = totals?.allocated ?? 0;
   const rootDrives = overview.drives.filter((d) =>
     scanRoots.some((root) => root.toLowerCase().startsWith(d.root.toLowerCase())),
   );
-  const diskUsed = rootDrives.reduce((sum, drive) => sum + drive.total - drive.free, 0);
   const wholeVolumes = scanRoots.length > 0 && scanRoots.every((root) => root.length === 3);
   const mapElement = (
     <Treemap
       ref={map}
       nodes={mapNodes}
       metric={metric}
-      selected={detail?.file.path}
+      scope={folder}
+      selected={selected.size === 1 ? [...selected][0] : undefined}
       onSelect={select}
       onOpen={open}
       theme={theme}
+    />
+  );
+  const typeSummary = (
+    <TypeSummary
+      summary={summary}
+      metric={metric}
+      total={metric === 'allocated' ? allocated : (totals?.size ?? 0)}
+      showAll={() => setTypesDialog(true)}
+      select={(value) => {
+        setExtension(value);
+        setAllFiles(true);
+        setFilters(true);
+      }}
     />
   );
   const inspector = detail ? (
@@ -249,7 +300,7 @@ export function Analysis({
       <p className="path selectable">{detail.file.path}</p>
       <dl>
         <dt>实际占用</dt>
-        <dd>{bytes(detail.file.allocated || detail.totalAllocated)}</dd>
+        <dd>{bytes(detail.file.directory ? detail.totalAllocated : detail.file.allocated)}</dd>
         <dt>文件大小</dt>
         <dd>{bytes(detail.totalSize)}</dd>
         <dt>修改时间</dt>
@@ -265,12 +316,22 @@ export function Analysis({
       </dl>
       {detail.file.onlineOnly && <p className="notice">云端占位文件</p>}
       {detail.file.issue && <p className="notice">{detail.file.issue}</p>}
-      {detail.file.directory && <button onClick={() => open(detail)}>进入目录</button>}
+      {detail.file.directory && (
+        <button
+          onClick={() => {
+            open(detail);
+            setDetailsOpen(false);
+          }}
+        >
+          进入目录
+        </button>
+      )}
     </aside>
   ) : null;
   return (
-    <div className="analysis-page">
+    <div className="analysis-page" data-empty={!overview.current}>
       <div className="toolbar">
+        {!overview.current && <h1>空间分析</h1>}
         <div className="drive-selector">
           <Select
             label={driveOptions.length ? '扫描磁盘' : '无可用磁盘'}
@@ -290,48 +351,66 @@ export function Analysis({
           onClick={() => scanDrive(selectedDrive!.root)}
         >
           <Play size={16} />
-          {['denied', 'unavailable'].includes(overview.scanAuthorization?.state ?? '')
-            ? '普通扫描'
-            : '扫描'}
+          {authorized && supportsFast ? '快速扫描' : '扫描'}
         </button>
-        <div className="search-field">
-          <Search size={17} />
-          <input
-            aria-label="搜索名称或路径"
-            placeholder="搜索名称或路径"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          {search && (
-            <button className="icon-button" aria-label="清空搜索" onClick={() => setSearch('')}>
-              <X size={14} />
+        {supportsFast && !authorized && (
+          <button
+            className="fast-scan"
+            title="仅本次运行授权读取 NTFS 文件索引"
+            disabled={busy || overview.scanAuthorization?.state === 'waiting'}
+            onClick={() => scanDrive(selectedDrive.root, true)}
+          >
+            <Shield size={16} aria-hidden="true" />
+            授权快扫
+          </button>
+        )}
+        {overview.current && (
+          <>
+            <div className="search-field">
+              <Search size={17} />
+              <input
+                aria-label="搜索名称或路径"
+                placeholder="搜索名称或路径"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+              {search && (
+                <button className="icon-button" aria-label="清空搜索" onClick={() => setSearch('')}>
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+            <button
+              className={filters || criteria ? 'active' : ''}
+              aria-expanded={filters}
+              onClick={() => setFilters((value) => !value)}
+            >
+              <ListFilter size={17} />
+              筛选
             </button>
-          )}
-        </div>
-        <button className={filters ? 'active' : ''} onClick={() => setFilters((value) => !value)}>
-          <ListFilter size={17} />
-          筛选
-        </button>
-        <div className="segmented" aria-label="布局">
-          <button
-            className={layout === 'table' ? 'active' : ''}
-            aria-label="目录与文件表布局"
-            title="目录与文件表"
-            onClick={() => setLayout('table')}
-          >
-            <LayoutList size={18} />
-          </button>
-          <button
-            className={layout === 'map' ? 'active' : ''}
-            aria-label="矩形树图布局"
-            title="矩形树图"
-            onClick={() => setLayout('map')}
-          >
-            <Grid2X2 size={18} />
-          </button>
-        </div>
+            <div className="segmented" aria-label="布局">
+              <button
+                className={tableOnly || (layout === 'table' && !showMapOnly) ? 'active' : ''}
+                aria-label="目录与文件表布局"
+                title="目录与文件表"
+                onClick={() => displayLayout('table')}
+              >
+                <LayoutList size={18} />
+              </button>
+              <button
+                className={!tableOnly && (layout === 'map' || showMapOnly) ? 'active' : ''}
+                aria-label="矩形树图布局"
+                title={criteria ? '清除筛选后可查看完整树图' : '矩形树图'}
+                disabled={criteria}
+                onClick={() => displayLayout('map')}
+              >
+                <Grid2X2 size={18} />
+              </button>
+            </div>
+          </>
+        )}
       </div>
-      {filters && (
+      {overview.current && filters && (
         <div className="filter-bar">
           <label>
             类型
@@ -351,7 +430,7 @@ export function Analysis({
             />
           </label>
           <label>
-            修改早于
+            修改截至
             <input type="date" value={before} onChange={(e) => setBefore(e.target.value)} />
           </label>
           <Select
@@ -364,21 +443,17 @@ export function Analysis({
               { value: 'regex', label: '正则表达式' },
             ]}
           />
-          <label className="check-label">
-            <input
-              type="checkbox"
-              checked={allFiles}
-              onChange={(e) => setAllFiles(e.target.checked)}
-            />
-            包含子目录
-          </label>
+
           <button
             onClick={() => {
               setExtension('');
               setMinSize('');
               setBefore('');
               setSearch('');
+              setDebouncedSearch('');
               setAllFiles(false);
+              setMode('contains');
+              setFilters(false);
             }}
           >
             重置
@@ -387,14 +462,14 @@ export function Analysis({
       )}
       {!overview.current ? (
         <div className="analysis-empty">
-          <HardDrive size={52} strokeWidth={1.2} />
-          <h2>{overview.drives.length ? '扫描磁盘' : '未发现可用磁盘'}</h2>
+          <h2>{overview.drives.length ? '选择磁盘' : '未发现可用磁盘'}</h2>
           <div className="drive-list">
             {overview.drives.map((drive) => (
               <button
                 key={drive.root}
                 disabled={!drive.ready || busy}
                 className="drive"
+                data-full={drive.total > 0 && drive.free / drive.total < 0.1}
                 aria-label={`扫描 ${drive.root.slice(0, 2)}`}
                 onClick={() => scanDrive(drive.root)}
               >
@@ -408,6 +483,14 @@ export function Analysis({
                   </span>
                   <Play size={16} className="push-right" />
                 </span>
+                {drive.ready && drive.total > 0 && (
+                  <strong>
+                    {bytes(drive.total - drive.free)}{' '}
+                    <small>
+                      已用 · {(((drive.total - drive.free) / drive.total) * 100).toFixed(1)}%
+                    </small>
+                  </strong>
+                )}
                 <div className="capacity">
                   <i
                     style={{
@@ -426,38 +509,47 @@ export function Analysis({
         </div>
       ) : (
         <>
-          <div className="analysis-summary">
-            <div>
-              <strong>
-                {totals ? bytes(metric === 'allocated' ? allocated : totals.size) : '—'}
-              </strong>
-              <span>{totals?.count.toLocaleString() ?? '—'} 个文件</span>
+          {!criteria && (
+            <div className="analysis-summary">
+              <div className="summary-metric">
+                <Select
+                  label="统计口径"
+                  value={metric}
+                  onChange={(value) => {
+                    setMetric(value as 'allocated' | 'size');
+                    setSort(value);
+                  }}
+                  options={[
+                    { value: 'allocated', label: '实际占用' },
+                    { value: 'size', label: '文件大小' },
+                  ]}
+                />
+                <strong>
+                  {totals ? bytes(metric === 'allocated' ? allocated : totals.size) : '—'}
+                </strong>
+              </div>
+              <div className="summary-metric">
+                <span>文件</span>
+                <strong>{totals?.count.toLocaleString() ?? '—'}</strong>
+              </div>
+              <div className="summary-metric">
+                <span>文件夹</span>
+                <strong>{totals?.folderCount?.toLocaleString() ?? '—'}</strong>
+              </div>
+              {rootDrives.some((drive) => drive.ready && drive.total > 0) && (
+                <CapacityBar
+                  total={rootDrives.reduce((sum, drive) => sum + drive.total, 0)}
+                  free={rootDrives.reduce((sum, drive) => sum + drive.free, 0)}
+                  scanned={
+                    wholeVolumes && !overview.current.imported
+                      ? overview.current.allocated
+                      : undefined
+                  }
+                />
+              )}
             </div>
-            {wholeVolumes && !folder && !overview.current.imported && (
-              <span title="文件系统元数据、不可读内容及扫描期间的变化可能造成差额">
-                卷当前已用 {bytes(diskUsed)} · 差额 {bytes(diskUsed - allocated)}
-              </span>
-            )}
-            <Select
-              label="统计口径"
-              value={metric}
-              onChange={(value) => {
-                setMetric(value as 'allocated' | 'size');
-                setSort(value);
-              }}
-              options={[
-                { value: 'allocated', label: '实际占用' },
-                { value: 'size', label: '文件大小' },
-              ]}
-            />
-          </div>
+          )}
           <div className="breadcrumb-row">
-            <button
-              className={layout === 'map' ? undefined : 'compact-types'}
-              onClick={() => setTypesDialog(true)}
-            >
-              类型
-            </button>
             <button
               className="icon-button"
               disabled={!folder}
@@ -487,6 +579,12 @@ export function Analysis({
                 </span>
               </>
             )}
+            {criteria && (
+              <button className="scope-reset" title="显示全部文件" onClick={() => changeMode(true)}>
+                含子目录 · 清除筛选
+                <X size={14} />
+              </button>
+            )}
             <button
               className="icon-button push-right"
               title="刷新当前目录"
@@ -496,7 +594,7 @@ export function Analysis({
                 run(() =>
                   folder
                     ? call('scan.refresh', { paths: [folder] })
-                    : call('scan.start', { roots: scanRoots, fast: true }),
+                    : call('scan.start', { roots: scanRoots, fast: authorized }),
                 )
               }
             >
@@ -507,157 +605,178 @@ export function Analysis({
               导出
             </button>
           </div>
-          <div className="selection-bar">
-            {selected.size > 0 && <span>已选 {selected.size} 项</span>}
-            <button
-              disabled={selected.size !== 1}
-              onClick={() => run(() => bridge().reveal([...selected][0]))}
-            >
-              <FolderOpen size={16} />
-              定位
-            </button>
-            <button
-              disabled={selected.size !== 1}
-              onClick={() => run(() => bridge().copy([...selected][0]))}
-            >
-              <Copy size={16} />
-              复制路径
-            </button>
-            <button
-              disabled={!selected.size || busy || overview.current.imported}
-              onClick={() =>
-                run(async () => {
-                  const paths = await bridge().folders();
-                  if (paths[0]) return plan('move', paths[0]);
-                })
-              }
-            >
-              <MoveRight size={16} />
-              移动
-            </button>
-            <button
-              disabled={selected.size !== 1 || busy || overview.current.imported}
-              onClick={() => {
-                setRename([...selected][0]);
-                setNewName(filename([...selected][0]));
-              }}
-            >
-              <Pencil size={16} />
-              重命名
-            </button>
-            <button
-              disabled={!selected.size || busy || overview.current.imported}
-              onClick={() => run(() => plan('recycle'))}
-            >
-              <Trash2 size={16} />
-              回收站
-            </button>
-            <button
-              className="danger-text"
-              disabled={!selected.size || busy || overview.current.imported}
-              onClick={() => run(() => plan('delete'))}
-            >
-              永久删除
-            </button>
-          </div>
-          {layout === 'map' ? (
-            <div className={`map-layout${detail ? '' : ' single-panel'}`}>
-              <section className="map-panel">{mapElement}</section>
-              {inspector}
-            </div>
-          ) : (
-            <div className={`table-layout ${mapExpanded ? 'map-expanded' : ''}`}>
-              {!mapExpanded && (
-                <section
-                  className="table-region"
-                  style={{
-                    height: mapVisible ? tableHeight : '100%',
-                    gridTemplateColumns: 'minmax(0,1fr) 220px',
-                  }}
-                >
-                  <TreeTable
-                    roots={scanRoots}
-                    indexId={overview.current.id}
-                    revision={version}
-                    query={query}
-                    filesMode={filesMode}
-                    changeMode={changeMode}
-                    metric={metric}
-                    totals={{ size: totals?.size ?? 0, allocated }}
-                    selected={selected}
-                    setSelected={setSelected}
-                    onSelect={(row) => {
-                      select(row);
-                      if (row.file.directory) setFolder(row.file.path);
-                    }}
-                    onOpen={open}
-                    onSort={sortColumn}
-                    run={run}
-                  />
-                  <div className="types-panel">
-                    <div className="panel-heading">
-                      文件类型
-                      <button
-                        className="text-button push-right"
-                        onClick={() => setTypesDialog(true)}
-                      >
-                        全部
+          <div
+            ref={workspace}
+            className={
+              'analysis-workspace layout-' +
+              (tableOnly ? 'table' : layout) +
+              (showMapOnly ? ' map-expanded' : '') +
+              (!showMap ? ' map-collapsed' : '') +
+              (tableOnly ? ' results-only' : '')
+            }
+            style={
+              {
+                '--table-height': tableHeight + 'px',
+                '--table-width':
+                  Math.min(
+                    tableWidth || workspaceWidth * 0.52,
+                    Math.max(260, workspaceWidth - 280),
+                  ) + 'px',
+              } as React.CSSProperties
+            }
+          >
+            {!showMapOnly && (
+              <section className="analysis-table-area">
+                <TreeTable
+                  roots={scanRoots}
+                  indexId={overview.current.id}
+                  revision={version}
+                  query={query}
+                  filesMode={filesMode}
+                  changeMode={changeMode}
+                  metric={metric}
+                  totals={{ size: totals?.size ?? 0, allocated }}
+                  selected={selected}
+                  setSelected={setSelected}
+                  onSelect={select}
+                  onOpen={open}
+                  onSort={sortColumn}
+                  run={run}
+                  actions={
+                    <div className="selection-actions">
+                      {selected.size > 0 && (
+                        <>
+                          <span className="selection-count">已选 {selected.size} 项</span>
+                          <button
+                            disabled={selected.size !== 1}
+                            title="定位文件"
+                            aria-label="定位文件"
+                            onClick={() => run(() => bridge().reveal([...selected][0]))}
+                          >
+                            <FolderOpen size={16} />
+                            <span>定位</span>
+                          </button>
+                          <button
+                            disabled={selected.size !== 1}
+                            title="复制路径"
+                            aria-label="复制路径"
+                            onClick={() => run(() => bridge().copy([...selected][0]))}
+                          >
+                            <Copy size={16} />
+                            <span>复制路径</span>
+                          </button>
+                          <button
+                            disabled={busy || overview.current.imported}
+                            title="移入回收站"
+                            aria-label="移入回收站"
+                            onClick={() => run(() => plan('recycle'))}
+                          >
+                            <Trash2 size={16} />
+                            <span>回收站</span>
+                          </button>
+                          <ActionMenu
+                            items={[
+                              {
+                                label: '详细信息',
+                                disabled: selected.size !== 1,
+                                icon: <File size={16} />,
+                                onSelect: () =>
+                                  run(async () => {
+                                    const entry = await call<Entry>('entry', {
+                                      path: [...selected][0],
+                                    });
+                                    if (entry) {
+                                      setDetail(entry);
+                                      setDetailsOpen(true);
+                                    }
+                                  }),
+                              },
+                              {
+                                label: '移动',
+                                icon: <MoveRight size={16} />,
+                                disabled: busy || overview.current.imported,
+                                onSelect: () =>
+                                  run(async () => {
+                                    const paths = await bridge().folders();
+                                    if (paths[0]) return plan('move', paths[0]);
+                                  }),
+                              },
+                              {
+                                label: '重命名',
+                                icon: <Pencil size={16} />,
+                                disabled: selected.size !== 1 || busy || overview.current.imported,
+                                onSelect: () => {
+                                  setRename([...selected][0]);
+                                  setNewName(filename([...selected][0]));
+                                },
+                              },
+                              {
+                                label: '永久删除',
+                                icon: <Trash2 size={16} />,
+                                danger: true,
+                                disabled: busy || overview.current.imported,
+                                onSelect: () => run(() => plan('delete')),
+                              },
+                            ]}
+                          />
+                        </>
+                      )}
+                      <button className="compact-types" onClick={() => setTypesDialog(true)}>
+                        类型统计
                       </button>
                     </div>
-                    <div className="type-list">
-                      {summary?.types.slice(0, 30).map((type) => (
-                        <button
-                          className="type-row"
-                          key={type.extension}
-                          onClick={() => {
-                            setExtension(type.extension || '<none>');
-                            setAllFiles(true);
-                            setFilters(true);
-                          }}
-                        >
-                          <i style={{ background: extensionColor(type.extension) }} />
-                          <span>
-                            {type.extension || '无扩展名'}
-                            <small>
-                              {bytes(metric === 'allocated' ? type.allocated : type.size)} ·{' '}
-                              {type.count.toLocaleString()} 个
-                            </small>
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </section>
-              )}
-              {mapVisible && !mapExpanded && (
-                <Splitter
-                  direction="horizontal"
-                  value={tableHeight}
-                  minimum={170}
-                  maximum={520}
-                  onChange={setTableHeight}
-                  label="文件表高度"
+                  }
                 />
-              )}
-              <div className="map-heading">
-                <button className="text-button" onClick={() => setMapVisible((value) => !value)}>
-                  {mapVisible ? <ChevronDown size={15} /> : <ChevronRight size={15} />}空间分布
-                </button>
-                <button
-                  className="icon-button push-right"
-                  title="放大或还原树图"
-                  aria-label="放大或还原树图"
-                  onClick={() => {
-                    setMapExpanded((value) => !value);
-                    setMapVisible(true);
-                  }}
-                >
-                  {mapExpanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-                </button>
-              </div>
-              {mapVisible && <div className="map-bottom">{mapElement}</div>}
-            </div>
-          )}
+                {!tableOnly && layout === 'table' && typeSummary}
+              </section>
+            )}
+            {!showMapOnly && !tableOnly && (layout === 'map' || showMap) && (
+              <Splitter
+                direction={layout === 'map' ? 'vertical' : 'horizontal'}
+                value={
+                  layout === 'map'
+                    ? Math.min(
+                        tableWidth || workspaceWidth * 0.52,
+                        Math.max(260, workspaceWidth - 280),
+                      )
+                    : tableHeight
+                }
+                minimum={layout === 'map' ? 260 : 160}
+                maximum={layout === 'map' ? Math.max(260, workspaceWidth - 280) : 600}
+                onChange={layout === 'map' ? setTableWidth : setTableHeight}
+                label={layout === 'map' ? '文件表宽度' : '文件表高度'}
+              />
+            )}
+            {!tableOnly && (
+              <section className="analysis-map-area">
+                <div className="map-heading">
+                  <button
+                    className="text-button"
+                    onClick={() => {
+                      if (showMapOnly) displayLayout('table');
+                      else setMapVisible((value) => !value);
+                    }}
+                  >
+                    {showMap ? <ChevronDown size={15} /> : <ChevronRight size={15} />}空间分布
+                  </button>
+                  <button
+                    className="icon-button push-right"
+                    aria-label="放大或还原树图"
+                    title="放大或还原树图"
+                    onClick={() => {
+                      if (compactMap) displayLayout('table');
+                      else setMapExpanded((value) => !value);
+                      setMapVisible(true);
+                    }}
+                  >
+                    {showMapOnly ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                  </button>
+                </div>
+                {showMap && <div className="map-bottom">{mapElement}</div>}
+                {layout === 'map' && !showMapOnly && typeSummary}
+              </section>
+            )}
+          </div>
           <div className="scan-status">
             {selected.size > 0 && (
               <span className="selected-totals">
@@ -676,12 +795,7 @@ export function Analysis({
                   : overview.current.status !== 'complete'
                     ? ' · 部分扫描'
                     : ''}
-              {' · '}扫描 {(overview.current.durationMs / 1000).toFixed(2)} 秒
-              {overview.saveState === 'pending' || overview.saveState === 'saving'
-                ? ' · 正在保存'
-                : overview.saveState === 'failed'
-                  ? ' · 保存失败，可导出快照'
-                  : ''}
+              {' · '}分析 {(overview.current.durationMs / 1000).toFixed(2)} 秒
             </span>
             {!!summary?.issues.length && (
               <details>
@@ -695,6 +809,11 @@ export function Analysis({
             )}
           </div>
         </>
+      )}
+      {detailsOpen && inspector && (
+        <Modal title="详细信息" onClose={() => setDetailsOpen(false)}>
+          {inspector}
+        </Modal>
       )}
       {typesDialog && (
         <TypesDialog
@@ -742,7 +861,7 @@ export function Analysis({
               当前扫描快照
             </button>
             <button
-              disabled={!mapVisible && layout === 'table'}
+              disabled={!showMap}
               onClick={() =>
                 run(async () => {
                   const image = map.current?.png();

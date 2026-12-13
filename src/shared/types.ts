@@ -90,6 +90,7 @@ export interface Overview {
 }
 export interface Summary {
   count: number;
+  folderCount: number;
   size: number;
   allocated: number;
   types: { extension: string; count: number; size: number; allocated: number }[];
@@ -129,6 +130,14 @@ export interface Job {
   error: string | null;
   result: unknown;
   started: number;
+  parentId?: string | null;
+  childIds?: string[];
+  roots?: string[] | null;
+  snapshotId?: string | null;
+  analysisMs?: number | null;
+  finished?: number | null;
+  acknowledged?: boolean;
+  superseded?: boolean;
 }
 export interface OperationItem {
   path: string;
@@ -157,6 +166,7 @@ export interface CachePlan {
   target: CacheTarget;
   created: number;
 }
+export type Plan = { kind: 'files'; plan: OperationPlan } | { kind: 'tool'; plan: CachePlan };
 export interface DuplicateGroup {
   id: string;
   hash: string;
@@ -168,6 +178,7 @@ export interface DuplicateGroup {
 export interface DuplicateResult {
   session: string;
   count: number;
+  recoverable: number;
   rows: DuplicateGroup[];
   skipped: string[];
 }

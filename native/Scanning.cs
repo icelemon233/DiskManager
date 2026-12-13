@@ -30,7 +30,20 @@ internal sealed partial class Workspace
                 throw new ArgumentException("请选择链接指向的实际目录。");
             }
         }
+        job.Roots = roots;
         var timer = Stopwatch.StartNew();
+        if (request.Authorize)
+        {
+            if (!request.Fast || roots.Length != 1 || roots[0].Length != 3 || new DriveInfo(roots[0]).DriveFormat != "NTFS")
+            {
+                throw new ArgumentException("快扫需要选择一个 NTFS 磁盘。");
+            }
+            try { await scanBroker.Authorize(job, retry: true); }
+            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                throw new OperationCanceledException("已取消快扫授权，可继续普通扫描。", ex);
+            }
+        }
         var entries = new List<FileEntry>();
         var issues = new List<string>();
         var methods = new HashSet<string>();
@@ -45,7 +58,7 @@ internal sealed partial class Workspace
         foreach (string root in roots)
         {
             job.Cancellation.Token.ThrowIfCancellationRequested();
-            if (request.Fast && root.Length == 3 && new DriveInfo(root).DriveFormat == "NTFS")
+            if (request.Fast && scanBroker.Authorization.State == "ready" && root.Length == 3 && new DriveInfo(root).DriveFormat == "NTFS")
             {
                 int before = entries.Count;
                 long completed = job.Completed;
@@ -115,10 +128,13 @@ internal sealed partial class Workspace
 
     public async Task Persist(AnalysisSnapshot snapshot, Job job)
     {
+        job.State = "queued";
+        job.Phase = "等待保存记录";
         await persistenceGate.WaitAsync(job.Cancellation.Token);
         string id = snapshot.Metadata().Id;
         try
         {
+            job.State = "running";
             if (File.Exists(DatabasePath(id)) && (State.Current == id || State.History.Any(item => item.Id == id)))
             {
                 saveStates[id] = "saved";
@@ -126,6 +142,7 @@ internal sealed partial class Workspace
             }
             if (snapshot.Metadata().Status == "updated" && Volatile.Read(ref liveIndex)?.Metadata().Id != id)
             {
+                job.Superseded = true;
                 saveStates.TryRemove(id, out _);
                 return;
             }
@@ -241,7 +258,7 @@ internal sealed partial class Workspace
         Publish(snapshot);
         if (PersistenceRequested != null)
         {
-            PersistenceRequested(snapshot);
+            PersistenceRequested(snapshot, job);
         }
         else
         {

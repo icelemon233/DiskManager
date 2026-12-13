@@ -17,5 +17,10 @@
   "RunningMutex": "Local\\DiskManager.Running",
   "WelcomeText": "分析磁盘占用、比较历史扫描、校验重复内容并预览文件清理。%n%n需要 Windows 11 x64，运行库已包含在安装包中。",
   "ClosePrompt": "DiskManager 正在运行。继续后会请求正常退出并等待后台任务结束，请先保存需要的输入。",
-  "LegacyFiles": []
+  "LegacyFiles": [],
+  "RequiresWebView2": false,
+  "UiRequirements": "需要 Windows 11 x64；运行库已包含在安装包中。",
+  "BackgroundExecutables": [
+    "resources/native/DiskManager.Native.exe"
+  ]
 }

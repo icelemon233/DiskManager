@@ -90,11 +90,15 @@ internal sealed class ScanBroker(Func<ProcessStartInfo, Process?>? launch = null
 
     public async Task Read(string root, string excluded, Action<FileEntry> accept, Job job, Action<string> issue)
     {
-        await Authorize(job);
+        // A normal scan or refresh may reuse a live helper, but must never launch one.
         await gate.WaitAsync(job.Cancellation.Token);
         try
         {
             job.Cancellation.Token.ThrowIfCancellationRequested();
+            if (closed || controller?.IsConnected != true || helper?.HasExited != false)
+            {
+                throw new InvalidOperationException("NTFS 快扫尚未授权。");
+            }
             string pipeName = "DiskManager.Scan." + Guid.NewGuid().ToString("N");
             string secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
@@ -126,7 +130,7 @@ internal sealed class ScanBroker(Func<ProcessStartInfo, Process?>? launch = null
         }
         finally
         {
-            if (helper?.HasExited != false)
+            if (Authorization.State == "ready" && (controller?.IsConnected != true || helper?.HasExited != false))
             {
                 Volatile.Write(ref authorization, new("unavailable", "快扫授权进程已退出"));
             }

@@ -12,19 +12,19 @@ import type { Entry, MapNode } from './types';
 import { bytes } from './api';
 
 const commonColors: Record<string, string> = {
-  '.mp4': '#77b9d2',
-  '.mov': '#86c6bd',
-  '.jpg': '#b9a8d9',
-  '.png': '#d5afbf',
-  '.zip': '#e1b39d',
-  '.7z': '#d9b5a9',
-  '.txt': '#c3c7a6',
-  '.pdf': '#8fa8ca',
-  '.exe': '#a2c4a5',
-  '.bin': '#b5bdc5',
+  '.mp4': '#8fc1ef',
+  '.mov': '#86cfce',
+  '.jpg': '#c0b5ec',
+  '.png': '#eab6c4',
+  '.zip': '#efbd99',
+  '.7z': '#e8c5a4',
+  '.txt': '#9ed7c1',
+  '.pdf': '#a7b9ed',
+  '.exe': '#b7d7ab',
+  '.bin': '#b4c8de',
 };
 export function extensionColor(extension: string) {
-  if (!extension) return '#b5bdc5';
+  if (!extension) return '#b4c8de';
   const normalized = extension.toLowerCase();
   if (commonColors[normalized]) return commonColors[normalized];
   let hash = 2166136261;
@@ -39,6 +39,8 @@ interface Rectangle {
   height: number;
   depth: number;
   header: number;
+  expanded: boolean;
+  group: Entry;
 }
 export interface TreemapHandle {
   png(): string | null;
@@ -52,6 +54,7 @@ function layout(
   metric: 'allocated' | 'size',
   depth: number,
   result: Rectangle[],
+  group?: Entry,
 ) {
   const weighted = nodes
     .map((node) => ({
@@ -60,22 +63,35 @@ function layout(
     }))
     .filter((item) => item.weight > 0);
   function divide(items: typeof weighted, x: number, y: number, width: number, height: number) {
-    if (!items.length || width < 1 || height < 1) return;
+    if (!items.length || width <= 0 || height <= 0) return;
     if (items.length === 1) {
       const node = items[0].node;
-      const expand = node.children.length > 0 && width > 24 && height > 24;
-      const header = expand && width > 100 && height > 60 ? 18 : 0;
-      result.push({ node, x, y, width, height, depth, header });
+      const expand = node.children.length > 0 && width > 8 && height > 8;
+      const header = depth === 0 && expand && width > 100 && height > 70 ? 28 : 0;
+      const currentGroup = group ?? node.entry;
+      result.push({
+        node,
+        x,
+        y,
+        width,
+        height,
+        depth,
+        header,
+        expanded: expand,
+        group: currentGroup,
+      });
+      const inset = depth === 0 ? 3 : 0;
       if (expand)
         layout(
           node.children,
-          x + 2,
-          y + header + 2,
-          width - 4,
-          height - header - 4,
+          x + inset,
+          y + header + inset,
+          Math.max(0, width - inset * 2),
+          Math.max(0, height - header - inset * 2),
           metric,
           depth + 1,
           result,
+          currentGroup,
         );
       return;
     }
@@ -101,11 +117,12 @@ export const Treemap = forwardRef<
     nodes: MapNode[];
     metric: 'allocated' | 'size';
     selected?: string;
+    scope?: string | null;
     onSelect: (entry: Entry) => void;
     onOpen: (entry: Entry) => void;
     theme: string;
   }
->(function Treemap({ nodes, metric, selected, onSelect, onOpen, theme }, ref) {
+>(function Treemap({ nodes, metric, selected, scope, onSelect, onOpen, theme }, ref) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const rectangles = useRef<Rectangle[]>([]);
@@ -169,72 +186,107 @@ export const Treemap = forwardRef<
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    const element = canvas.current;
-    const context = element?.getContext('2d');
-    if (!element || !context || size.width < 1 || size.height < 1) return;
-    const scale = window.devicePixelRatio || 1;
-    element.width = Math.round(size.width * scale);
-    element.height = Math.round(size.height * scale);
-    context.scale(scale, scale);
-    context.fillStyle = theme === 'dark' ? '#24272b' : '#ffffff';
-    context.fillRect(0, 0, size.width, size.height);
-    const result: Rectangle[] = [];
-    layout(nodes, 4, 4, size.width - 8, size.height - 8, metric, 0, result);
-    rectangles.current = result;
-    for (const rectangle of result) {
-      const { x, y, width, height, node, header } = rectangle;
-      const entry = node.entry;
-      const directory = entry.file.directory;
-      context.fillStyle = directory
-        ? theme === 'dark'
-          ? '#39454c'
-          : '#dfe8e9'
-        : extensionColor(entry.file.extension);
-      context.fillRect(x + 0.5, y + 0.5, Math.max(0, width - 1), Math.max(0, height - 1));
-      if (width > 65 && (header > 0 || height > 28)) {
-        context.save();
-        context.beginPath();
-        context.rect(x + 6, y + 2, width - 12, header || height - 4);
-        context.clip();
-        context.fillStyle = directory && theme === 'dark' ? '#f2efea' : '#182f38';
-        context.font = '12px "Segoe UI", "Microsoft YaHei UI", sans-serif';
-        context.fillText(
-          entry.file.name +
+    const frame = requestAnimationFrame(() => {
+      const element = canvas.current;
+      const context = element?.getContext('2d');
+      if (!element || !context || size.width < 1 || size.height < 1) return;
+      const scale = window.devicePixelRatio || 1;
+      element.width = Math.round(size.width * scale);
+      element.height = Math.round(size.height * scale);
+      context.scale(scale, scale);
+      const colors = getComputedStyle(document.documentElement);
+      const background =
+        colors.getPropertyValue('--workspace').trim() || (theme === 'dark' ? '#101926' : '#f6f9fd');
+      const foreground =
+        colors.getPropertyValue('--text').trim() || (theme === 'dark' ? '#eaf2ff' : '#162c45');
+      context.fillStyle = background;
+      context.fillRect(0, 0, size.width, size.height);
+      const result: Rectangle[] = [];
+      const groups =
+        !scope && nodes.length === 1 && nodes[0].children.length ? nodes[0].children : nodes;
+      layout(groups, 0, 0, size.width, size.height, metric, 0, result);
+      rectangles.current = result;
+      for (const rectangle of result) {
+        const { x, y, width, height, node, header, expanded } = rectangle;
+        const entry = node.entry;
+        const directory = entry.file.directory;
+        const aggregate = !entry.file.path || (directory && !expanded);
+        context.fillStyle = expanded
+          ? background
+          : aggregate
+            ? theme === 'dark'
+              ? '#606971'
+              : '#b4c8de'
+            : extensionColor(entry.file.extension);
+        const gap = width >= 3 && height >= 3 ? 0.5 : 0;
+        context.fillRect(x + gap, y + gap, width - gap * 2, height - gap * 2);
+        if (aggregate && width > 8 && height > 8) {
+          context.save();
+          context.beginPath();
+          context.rect(x + gap, y + gap, width - gap * 2, height - gap * 2);
+          context.clip();
+          context.strokeStyle = theme === 'dark' ? '#78838c' : '#dce1e5';
+          context.lineWidth = 1;
+          context.beginPath();
+          for (let at = -height; at < width; at += 9) {
+            context.moveTo(x + at, y);
+            context.lineTo(x + at + height, y + height);
+          }
+          context.stroke();
+          context.restore();
+        }
+        if (width > 65 && (header > 0 || (!expanded && height > 28))) {
+          context.save();
+          context.beginPath();
+          context.rect(x + 6, y + 2, width - 12, header || height - 4);
+          context.clip();
+          context.fillStyle = expanded
+            ? foreground
+            : aggregate && theme === 'dark'
+              ? '#ffffff'
+              : '#122942';
+          context.font = '12px "Segoe UI", "Microsoft YaHei UI", sans-serif';
+          const text =
+            entry.file.name +
             (header
               ? ` (${bytes(metric === 'allocated' ? entry.totalAllocated : entry.totalSize)})`
-              : ''),
-          x + 7,
-          y + (header ? 14 : 20),
-        );
-        if (!header && height > 49)
-          context.fillText(
-            bytes(metric === 'allocated' ? entry.totalAllocated : entry.totalSize),
-            x + 7,
-            y + 39,
-          );
-        context.restore();
+              : '');
+          let label = text;
+          while (label.length > 1 && context.measureText(label).width > width - 16)
+            label = label.slice(0, -1);
+          if (label !== text) label = label.slice(0, -1) + '…';
+          context.fillText(label, x + 7, y + (header ? 19 : 20));
+          if (!header && height > 49)
+            context.fillText(
+              bytes(metric === 'allocated' ? entry.totalAllocated : entry.totalSize),
+              x + 7,
+              y + 39,
+            );
+          context.restore();
+        }
       }
-    }
-    const selectedRect =
-      result.find((rectangle) => rectangle.node.entry.file.path === selected) ??
-      [...result]
-        .reverse()
-        .find(
-          (rectangle) =>
-            rectangle.node.entry.file.directory &&
-            selected?.startsWith(rectangle.node.entry.file.path.replace(/\\$/, '') + '\\'),
+      const selectedRect =
+        result.find((rectangle) => rectangle.node.entry.file.path === selected) ??
+        [...result]
+          .reverse()
+          .find(
+            (rectangle) =>
+              rectangle.node.entry.file.directory &&
+              selected?.startsWith(rectangle.node.entry.file.path.replace(/\\$/, '') + '\\'),
+          );
+      if (selectedRect) {
+        context.strokeStyle = theme === 'dark' ? '#ffffff' : '#103f81';
+        context.lineWidth = 2;
+        context.strokeRect(
+          selectedRect.x + 1,
+          selectedRect.y + 1,
+          selectedRect.width - 2,
+          selectedRect.height - 2,
         );
-    if (selectedRect) {
-      context.strokeStyle = theme === 'dark' ? '#ffffff' : '#185c70';
-      context.lineWidth = 2;
-      context.strokeRect(
-        selectedRect.x + 1,
-        selectedRect.y + 1,
-        selectedRect.width - 2,
-        selectedRect.height - 2,
-      );
-    }
-  }, [nodes, metric, selected, size, theme]);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [nodes, metric, selected, scope, size, theme]);
   function hit(x: number, y: number) {
     for (let index = rectangles.current.length - 1; index >= 0; index--) {
       const rectangle = rectangles.current[index];
@@ -253,7 +305,7 @@ export const Treemap = forwardRef<
       <canvas
         ref={canvas}
         role="img"
-        aria-label="多层磁盘占用树图，颜色对应文件类型，可用方向键选择项目，Enter 打开目录"
+        aria-label="磁盘占用树图，双击进入目录，方向键选择项目，Enter 打开目录"
         tabIndex={0}
         onMouseMove={(event) => {
           hideHover();
@@ -281,7 +333,8 @@ export const Treemap = forwardRef<
           hideHover();
           const bounds = event.currentTarget.getBoundingClientRect();
           const rectangle = hit(event.clientX - bounds.left, event.clientY - bounds.top);
-          if (rectangle) onOpen(rectangle.node.entry);
+          if (rectangle)
+            onOpen(rectangle.group.file.directory ? rectangle.group : rectangle.node.entry);
         }}
         onKeyDown={(event) => {
           hideHover();

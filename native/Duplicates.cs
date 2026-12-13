@@ -204,6 +204,7 @@ internal sealed class Duplicates(Workspace workspace)
             {
                 session,
                 count = groups.Count,
+                recoverable = groups.Sum(group => group.Recoverable),
                 rows = groups.Skip(Math.Max(0, offset)).Take(50).ToArray(),
                 skipped = skipped.Take(50).ToArray()
             };

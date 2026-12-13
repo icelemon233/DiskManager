@@ -171,7 +171,7 @@ internal sealed class Worker
         workspace.PersistenceRequested = QueueSave;
     }
 
-    private JobStarted Start(string kind, Func<Job, Task> action, IDisposable? lease = null, bool serialized = true)
+    private JobStarted Start(string kind, Func<Job, Task> action, IDisposable? lease = null, bool serialized = true, Job? parent = null, string[]? roots = null, string? snapshotId = null)
     {
         if (closing && kind != "snapshot-save")
         {
@@ -183,13 +183,14 @@ internal sealed class Worker
             lease?.Dispose();
             throw new InvalidOperationException("已有较多后台任务，请等待或取消部分任务。");
         }
-        foreach (var old in jobs.Values.Where(j => j.State is "complete" or "failed" or "cancelled").OrderByDescending(j => j.Started).Skip(40).ToArray())
+        foreach (var old in JobGroups().Where(group => !KeepGroup(group)).OrderByDescending(group => group.Min(job => job.Started)).Skip(30).SelectMany(group => group).ToArray())
         {
             jobs.TryRemove(old.Id, out _);
             tasks.TryRemove(old.Id, out _);
             old.Cancellation.Dispose();
         }
-        var job = new Job(kind) { State = "queued", Phase = "等待当前任务" };
+        var job = new Job(kind) { State = "queued", Phase = kind == "snapshot-save" ? "等待保存记录" : "等待当前任务", ParentId = parent?.Id, Roots = roots, SnapshotId = snapshotId };
+        if (parent != null) parent.ChildIds = [.. parent.ChildIds, job.Id];
         jobs[job.Id] = job;
         tasks[job.Id] = Task.Run(async () =>
         {
@@ -201,15 +202,16 @@ internal sealed class Worker
                     await writeGate.WaitAsync(job.Cancellation.Token);
                     acquired = true;
                 }
-                job.State = "running";
+                if (kind != "snapshot-save") job.State = "running";
                 await action(job);
                 job.State = "complete";
-                job.Phase = "已完成";
+                job.Phase = job.Superseded ? "已由新记录替代" : "已完成";
             }
-            catch (OperationCanceledException) { job.State = "cancelled"; job.Phase = "已取消"; }
-            catch (Exception ex) { job.State = "failed"; job.Error = ex.Message; }
+            catch (OperationCanceledException) { job.State = job.Superseded ? "complete" : "cancelled"; job.Phase = job.Superseded ? "已由新记录替代" : "已取消"; }
+            catch (Exception ex) { job.Error = ex.Message; job.State = "failed"; }
             finally
             {
+                job.Finished = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 lease?.Dispose();
                 if (acquired)
                 {
@@ -226,7 +228,7 @@ internal sealed class Worker
         return new(job.Id);
     }
 
-    private void QueueSave(AnalysisSnapshot snapshot)
+    private void QueueSave(AnalysisSnapshot snapshot, Job parent)
     {
         lock (updateSaves)
         {
@@ -235,12 +237,17 @@ internal sealed class Worker
             {
                 foreach (var previous in updateSaves.Where(job => job.State is "queued" or "running"))
                 {
+                    previous.Superseded = true;
                     previous.Cancellation.Cancel();
                 }
 
                 updateSaves.Clear();
             }
-            var started = Start("snapshot-save", job => workspace.Persist(snapshot, job), serialized: false);
+            var info = snapshot.Metadata();
+            parent.SnapshotId = info.Id;
+            parent.Roots ??= info.Roots;
+            if (parent.Kind == "scan") parent.AnalysisMs = info.DurationMs;
+            var started = Start("snapshot-save", job => workspace.Persist(snapshot, job), serialized: false, parent: parent, roots: info.Roots, snapshotId: info.Id);
             if (updated)
             {
                 updateSaves.Add(jobs[started.JobId]);
@@ -248,7 +255,14 @@ internal sealed class Worker
         }
     }
 
-    public object[] Jobs() => jobs.Values.OrderByDescending(j => j.Started).Take(30).Select(j => j.Public()).ToArray();
+    private Job[][] JobGroups() => jobs.Values.ToArray().GroupBy(job => job.ParentId ?? job.Id).Select(group => group.ToArray()).ToArray();
+    private bool KeepGroup(Job[] group) => group.Any(job => job.State is "running" or "queued" or "failed" || job.ChildIds.Any(id => !jobs.TryGetValue(id, out var child) || child.State is "running" or "queued"));
+    public object[] Jobs()
+    {
+        var groups = JobGroups();
+        return groups.Where(KeepGroup).Concat(groups.Where(group => !KeepGroup(group)).OrderByDescending(group => group.Min(job => job.Started)).Take(30))
+            .SelectMany(group => group).OrderByDescending(job => job.Started).Select(job => job.Public()).ToArray();
+    }
     private static string Text(JsonElement p, string key, string fallback = "") => p.TryGetProperty(key, out var value) ? value.GetString() ?? fallback : fallback;
     private static int Number(JsonElement p, string key, int fallback = 0) => p.TryGetProperty(key, out var value) ? value.GetInt32() : fallback;
 
@@ -272,14 +286,15 @@ internal sealed class Worker
                     return authorizationJob == null ? Start("authorization", workspace.AuthorizeScanning, serialized: false) : new JobStarted(authorizationJob.Id);
                 }
             case "scan.start":
-                return Start("scan", async job => QueueSave(await workspace.Analyze(Json.Read<ScanRequest>(p), job)));
+                var scanRequest = Json.Read<ScanRequest>(p);
+                return Start("scan", async job => QueueSave(await workspace.Analyze(scanRequest, job), job), roots: scanRequest.Roots);
             case "scan.refresh":
                 return Start("refresh", job =>
                 Task.Run(() => workspace.RefreshAffected(Json.Read<string[]>(p.GetProperty("paths")), job)));
             case "query":
                 return Query(Json.Read<QueryRequest>(p));
             case "summary":
-                return workspace.Current(Text(p, "snapshot") is { Length: > 0 } id ? id : null).Summary(Text(p, "scope") is { Length: > 0 } scope ? scope : null);
+                return workspace.Current(Text(p, "snapshot") is { Length: > 0 } id ? id : null).Summary(Text(p, "scope") is { Length: > 0 } scope ? scope : null, Text(p, "metric", "allocated"));
             case "entry":
                 return workspace.Current().Find(Text(p, "path"));
             case "types":
@@ -334,7 +349,7 @@ internal sealed class Worker
                 workspace.Update(state => state with { Rules = state.Rules.Where(r => r.Id != Text(p, "id")).ToList() });
                 return true;
             case "rules.preview":
-                return Start("plan", job => { job.Result = caches.PreviewRule(Text(p, "id"), job.Cancellation.Token); return Task.CompletedTask; });
+                return Start("rule-preview", job => { job.Result = caches.PreviewRule(Text(p, "id"), job.Cancellation.Token); return Task.CompletedTask; });
             case "preferences.save":
                 var preferences = Json.Read<Preferences>(p);
                 if (preferences.RetainCount is < 1 or > 1000 || preferences.HistoryBudget < 268435456 || preferences.HistoryBudget > 1099511627776)
@@ -369,6 +384,10 @@ internal sealed class Worker
                 return Jobs();
             case "jobs.result":
                 return jobs.TryGetValue(Text(p, "id"), out var completed) ? completed.Public(true) : throw new ArgumentException("任务结果已过期。");
+            case "jobs.acknowledge":
+                if (jobs.TryGetValue(Text(p, "id"), out var reviewed) && reviewed.State == "failed") reviewed.Acknowledged = true;
+                send(new { @event = "jobs", data = Jobs() });
+                return true;
             case "jobs.cancel":
                 if (jobs.TryGetValue(Text(p, "id"), out var active))
                 {

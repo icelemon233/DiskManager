@@ -11,12 +11,30 @@ const {
   clipboard,
   session,
 } = require('electron');
+const developmentUrl = process.env.CINNA_DEV_SERVER_URL;
+if (developmentUrl) {
+  const address = new URL(developmentUrl);
+  if (
+    app.isPackaged ||
+    address.protocol !== 'http:' ||
+    address.hostname !== '127.0.0.1' ||
+    address.username ||
+    address.password ||
+    address.pathname !== '/' ||
+    address.search ||
+    address.hash
+  ) {
+    throw new Error('Development rendering requires an unpackaged app and its loopback server.');
+  }
+}
+
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { NativeClient } = require('./native-client.cjs');
 const { loadWindowPreferences } = require('./window-preferences.cjs');
 const { TrayMenu } = require('./tray-menu.cjs');
 const { within } = require('./async-timeout.cjs');
+const windowShell = require('./window-shell.json');
 
 const methods = new Set([
   'meta',
@@ -48,6 +66,7 @@ const methods = new Set([
   'preferences.save',
   'jobs.list',
   'jobs.result',
+  'jobs.acknowledge',
   'jobs.cancel',
 ]);
 const qaIndex = process.argv.indexOf('--qa-data');
@@ -67,7 +86,6 @@ app.setPath('userData', qaData || path.join(app.getPath('appData'), 'DiskManager
 let win, tray, trayMenu, client, preferences;
 let exiting = false,
   quitting = false,
-  trayPending = false,
   confirmationPending = false;
 let jobs = [];
 function emit(name, data) {
@@ -96,34 +114,9 @@ function validatedPath(value) {
 }
 function colors() {
   return nativeTheme.shouldUseDarkColors
-    ? { background: '#1b1d20', text: '#f2efea' }
-    : { background: '#fffcf6', text: '#46332a' };
+    ? { background: '#101926', text: '#eaf2ff' }
+    : { background: '#f6f9fd', text: '#162c45' };
 }
-async function hideToTray() {
-  if (trayPending) return;
-  trayPending = true;
-  try {
-    if (!tray || tray.isDestroyed()) throw new Error('系统托盘不可用，请从设置退出应用。');
-    if (!preferences.get().trayNoticeSeen) {
-      const result = await dialog.showMessageBox(win, {
-        type: 'info',
-        title: '进入系统托盘',
-        message: '关闭窗口后，DiskManager 会在系统托盘继续运行。',
-        detail: '点击托盘图标可重新打开。',
-        buttons: ['进入托盘', '取消'],
-        defaultId: 0,
-        cancelId: 1,
-        noLink: true,
-      });
-      if (result.response !== 0) return;
-      await preferences.update({ trayNoticeSeen: true }, true);
-    }
-    win.hide();
-  } finally {
-    trayPending = false;
-  }
-}
-
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', (_event, argv) =>
@@ -174,7 +167,11 @@ else {
         },
       });
       if (qaData) console.log('QA window created');
-      require('./win32/window-frame.node').attach(win.getNativeWindowHandle(), 44, 46);
+      require('./win32/window-frame.node').attach(
+        win.getNativeWindowHandle(),
+        windowShell.titlebar.height,
+        windowShell.titlebar.captionButtonWidth,
+      );
       win.hookWindowMessage(0x8443, (parameter) => {
         const state = parameter.readUInt32LE(0);
         emit('caption', { hovered: state & 255, pressed: (state >> 8) & 255 });
@@ -217,6 +214,12 @@ else {
           JSON.stringify(params).length > 8000000
         )
           throw new Error('请求无效或应用正在退出。');
+        if (
+          qaData &&
+          !authorizationQaRoot &&
+          (method === 'scan.authorize' || (method === 'scan.start' && params.authorize === true))
+        )
+          throw new Error('隔离测试不会请求管理员权限。');
         return client.call(method, params);
       });
       ipcMain.handle('disk:folders', async (event) => {
@@ -410,14 +413,19 @@ else {
       win.on('close', (event) => {
         if (exiting) return;
         event.preventDefault();
-        if (preferences.get().closeBehavior === 'tray')
-          hideToTray().catch((error) => emit('error', error.message));
-        else app.quit();
+        if (preferences.get().closeBehavior === 'tray') {
+          if (!tray || tray.isDestroyed()) {
+            emit('error', '系统托盘不可用，请从设置退出应用。');
+            return;
+          }
+          win.hide();
+        } else app.quit();
       });
       if (qaData) console.log('QA renderer loading');
-      if (!captureQa || authorizationQaRoot)
+      if (authorizationQaRoot)
         await client.call('scan.authorize').catch((error) => emit('error', error.message));
-      await win.loadFile(path.join(root, 'dist/index.html'));
+      if (developmentUrl) await win.loadURL(developmentUrl);
+      else await win.loadFile(path.join(root, 'dist/index.html'));
       if (qaData) console.log('QA renderer loaded');
       if (captureQa) {
         try {
@@ -432,6 +440,9 @@ else {
               authorizationQaRoot,
             ),
           );
+        } catch (error) {
+          await fs.writeFile(path.join(qaData, 'qa-error.log'), error.stack || error.message);
+          throw error;
         } finally {
           await client.close();
           trayMenu?.dispose();
@@ -488,11 +499,16 @@ else {
           client?.child.exitCode === null &&
           jobs.some((job) => ['running', 'queued'].includes(job.state))
         ) {
+          const savingOnly = jobs
+            .filter((job) => ['running', 'queued'].includes(job.state))
+            .every((job) => job.kind === 'snapshot-save');
           const choice = await dialog.showMessageBox(win, {
             type: 'question',
-            message: '取消后台任务并退出？',
-            detail: '正在执行的缓存工具会完成当前操作后退出。',
-            buttons: ['继续运行', '取消任务并退出'],
+            message: savingOnly ? '等待保存完成后退出？' : '取消后台任务并退出？',
+            detail: savingOnly
+              ? '扫描记录会保存完毕后再退出。'
+              : '扫描记录会保存完毕，正在执行的缓存工具会完成当前操作后退出。',
+            buttons: ['继续运行', savingOnly ? '保存后退出' : '取消任务并退出'],
             defaultId: 0,
             cancelId: 0,
           });

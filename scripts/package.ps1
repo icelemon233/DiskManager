@@ -1,4 +1,4 @@
-param([switch]$SkipInstallerTests)
+param([switch]$SkipInstallerTests,[switch]$PayloadOnly)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $projectRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -7,19 +7,28 @@ $product=Get-Content -LiteralPath (Join-Path $projectRoot 'package.json') -Raw |
 $version=$product.version
 if($version -notmatch '^\d+\.\d+\.\d+$'){throw 'Use a semantic product version.'}
 function Assert-Command([string]$Step){if($LASTEXITCODE -ne 0){throw "$Step failed with code $LASTEXITCODE"}}
+& pnpm exec install-electron; Assert-Command 'Electron runtime initialization'
 & pnpm assets; Assert-Command 'Asset export'
 & pnpm lint; Assert-Command 'Lint'
 & pnpm build; Assert-Command 'Frontend build'
 & (Join-Path $PSScriptRoot 'build-native.ps1')
 & (Join-Path $projectRoot 'native\publish\DiskManager.Native.exe') --self-test; Assert-Command 'Native regression'
 & node (Join-Path $PSScriptRoot 'integration.mjs'); Assert-Command 'Native integration'
+& node --test 'tests/*.test.mjs'; Assert-Command 'View logic'
+& node (Join-Path $PSScriptRoot 'task-model-test.mjs'); Assert-Command 'Task state model'
+& node (Join-Path $PSScriptRoot 'task-native-test.mjs'); Assert-Command 'Task lifecycle integration'
 & node (Join-Path $PSScriptRoot 'licenses.mjs'); Assert-Command 'License collection'
 $buildId=[Guid]::NewGuid().ToString('N')
 $electronOutput=Join-Path $projectRoot ('.packaging\electron-'+$buildId)
-& pnpm exec electron-builder --dir --win --x64 ('--config.directories.output='+$electronOutput); Assert-Command 'Application packaging'
+& pnpm exec electron-builder --dir --win --x64 --publish never ('--config.directories.output='+$electronOutput); Assert-Command 'Application packaging'
 $payload=Join-Path $electronOutput 'win-unpacked'
 if(-not (Test-Path -LiteralPath (Join-Path $payload 'DiskManager.exe'))){throw 'Packaged executable is missing.'}
+$payloadRecord=Join-Path $projectRoot '.packaging\latest-payload.json'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $payloadRecord)|Out-Null
+@{version=$version;payload=$payload;buildId=$buildId}|ConvertTo-Json|Set-Content -LiteralPath $payloadRecord -Encoding utf8NoBOM
+if($PayloadOnly){Write-Output $payload;return}
 $compiler=$env:INNOSETUP_ISCC
+if(-not $compiler -and (Test-Path -LiteralPath 'D:\Development\InnoSetup7-Portable\ISCC.exe')){$compiler='D:\Development\InnoSetup7-Portable\ISCC.exe'}
 if(-not $compiler){$compiler=(Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)}
 if(-not $compiler -or -not (Test-Path -LiteralPath $compiler)){throw 'Set INNOSETUP_ISCC to the Inno Setup 7.1.0 compiler or add ISCC.exe to PATH.'}
 & (Join-Path $projectRoot 'installer\inno\test-assets.ps1')

@@ -417,11 +417,12 @@ internal sealed class IndexStore(string path) : IAnalysisIndex
         return reader.Read() ? ReadEntry(reader) : null;
     }
 
-    public object Summary(string? scope = null)
+    public object Summary(string? scope = null, string metric = "allocated")
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        string filter = Filter(command, new(Scope: scope)) + " AND +directory=0";
+        string scopeFilter = Filter(command, new(Scope: scope));
+        string filter = scopeFilter + " AND +directory=0";
         // Global aggregates need most rows. Avoid a size-ranking index that scatters table reads.
         string table = scope == null ? "entries NOT INDEXED" : "entries";
         long count, size, allocated;
@@ -441,7 +442,10 @@ internal sealed class IndexStore(string path) : IAnalysisIndex
             size = reader.GetInt64(1);
             allocated = reader.GetInt64(2);
         }
-        command.CommandText = $"SELECT extension,COUNT(*),SUM(size),SUM(total_allocated) FROM {table} WHERE {filter} GROUP BY extension ORDER BY SUM(total_allocated) DESC,extension LIMIT 100";
+        command.CommandText = $"SELECT COUNT(*) FROM {table} WHERE {scopeFilter} AND +directory=1 AND parent<>''" + (scope == null ? "" : " AND path<>$scope");
+        long folderCount = (long)command.ExecuteScalar()!;
+        string order = metric == "size" ? "size" : "total_allocated";
+        command.CommandText = $"SELECT extension,COUNT(*),SUM(size),SUM(total_allocated) FROM {table} WHERE {filter} GROUP BY extension ORDER BY SUM({order}) DESC,extension LIMIT 100";
         var types = new List<object>();
         using (var reader = command.ExecuteReader())
         {
@@ -473,6 +477,7 @@ internal sealed class IndexStore(string path) : IAnalysisIndex
             count,
             size,
             allocated,
+            folderCount,
             types,
             issues
         };

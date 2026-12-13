@@ -32,7 +32,7 @@ internal sealed partial class Workspace : IDisposable
     private readonly SemaphoreSlim persistenceGate = new(1, 1);
     private readonly HashSet<string> inFlight = new(StringComparer.Ordinal);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> saveStates = new();
-    public Action<AnalysisSnapshot>? PersistenceRequested
+    public Action<AnalysisSnapshot, Job>? PersistenceRequested
     {
         get; set;
     }

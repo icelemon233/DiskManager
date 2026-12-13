@@ -34,6 +34,7 @@ export const jobLabels: Record<string, string> = {
   duplicates: '内容查重',
   plan: '生成操作清单',
   'cache-preview': '分析缓存',
+  'rule-preview': '分析规则',
   cache: '清理缓存',
   operations: '文件操作',
   export: '导出',

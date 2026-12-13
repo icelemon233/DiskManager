@@ -42,6 +42,7 @@ internal static class SelfTest
         using var summary = JsonDocument.Parse(Json.Text(store.Summary()));
         Check(summary.RootElement.GetProperty("count").GetInt64() == 3, "file count");
         Check(summary.RootElement.GetProperty("allocated").GetInt64() == firstInfo.Allocated * 2, "allocated hard-link deduplication");
+        CheckSummaryMetrics(testRoot, store.Metadata());
         var duplicates = new Duplicates(workspace);
         var duplicateJob = new Job("duplicates");
         duplicates.Run(new(), duplicateJob);
@@ -122,6 +123,34 @@ internal static class SelfTest
         Check(ScanBroker.ReadText(reader) == secret, "helper handshake");
         pipe.WriteByte(0);
         await helper;
+    }
+
+    private static void CheckSummaryMetrics(string testRoot, SnapshotInfo source)
+    {
+        const string root = "Z:\\";
+        const string folder = "Z:\\data";
+        var files = new List<FileEntry> { new(root, "", root, true, 0, 0, 0, 0, "root", 0, 1), new(folder, root, "data", true, 0, 0, 0, 0, "folder", 0, 1) };
+        for (int index = 0; index < 110; index++)
+        {
+            string name = $"file.ext{index:D3}";
+            files.Add(new(folder + "\\" + name, folder, name, false, 4096, 4096, 0, 0, name, 0, 1));
+        }
+        files.Add(new(folder + "\\sparse.large", folder, "sparse.large", false, 1L << 40, 0, 0, 0, "sparse", 0, 1));
+        var memory = AnalysisSnapshot.Build(files, source with { Roots = [root] }, [], CancellationToken.None);
+        var stored = new IndexStore(Path.Combine(testRoot, "summary-metrics.db"));
+        stored.Create();
+        using (var writer = new IndexStore.Writer(stored)) foreach (var file in files) writer.Add(file);
+        stored.FinalizeIndex(memory.Metadata(), [], CancellationToken.None);
+        foreach (IAnalysisIndex index in new IAnalysisIndex[] { memory, stored })
+        {
+            using var size = JsonDocument.Parse(Json.Text(index.Summary(metric: "size")));
+            using var allocation = JsonDocument.Parse(Json.Text(index.Summary()));
+            Check(size.RootElement.GetProperty("types")[0].GetProperty("extension").GetString() == ".large", "logical-size top types include sparse files outside allocation top 100");
+            Check(allocation.RootElement.GetProperty("types")[0].GetProperty("extension").GetString() != ".large", "allocation types retain actual disk ranking");
+            Check(size.RootElement.GetProperty("folderCount").GetInt64() == 1, "root excluded from folder count");
+            using var scoped = JsonDocument.Parse(Json.Text(index.Summary(folder)));
+            Check(scoped.RootElement.GetProperty("folderCount").GetInt64() == 0, "scope excluded from descendant folder count");
+        }
     }
 
     private static void CheckMftParsing(string testRoot)
@@ -232,16 +261,22 @@ internal static class SelfTest
         });
         try
         {
+            await broker.Read("D:\\", "", _ => { }, new("scan"), _ => { });
+        }
+        catch (InvalidOperationException) { }
+        Check(launches == 0 && broker.Authorization.State == "not-requested", "ordinary reads never initiate elevation");
+        try
+        {
             await broker.Authorize(new("authorization"));
         }
         catch (System.ComponentModel.Win32Exception) { }
-        Check(broker.Authorization.State == "denied", "cancelled startup permission is reported");
+        Check(broker.Authorization.State == "denied", "cancelled explicit fast-scan permission is reported");
         try
         {
             await broker.Read("D:\\", "", _ => { }, new("scan"), _ => { });
         }
         catch (InvalidOperationException) { }
-        Check(launches == 1, "scan after cancelled startup does not repeat UAC");
+        Check(launches == 1, "scan after cancellation does not repeat UAC");
         try
         {
             await broker.Authorize(new("authorization"), retry: true);

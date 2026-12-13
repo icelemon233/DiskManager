@@ -3,7 +3,7 @@
 Confirmed with the user on 2026-11-03 through grilling.
 
 - Windows desktop, initially Windows 11 x64. React/TypeScript, Electron, .NET and SQLite.
-- Scan one local or external drive at a time from a drive-letter selector. This replaces the original multi-location and folder picker at the user's request on 2026-11-04. Existing folder and multi-location snapshots remain readable and refreshable. Startup requests UAC for a dedicated read-only NTFS helper reused until application exit. Directory traversal handles other filesystems and permission fallback. This startup behavior supersedes the original on-demand permission choice.
+- Scan one local or external drive at a time from a drive-letter selector. This replaces the original multi-location and folder picker at the user's request on 2026-11-04. Existing folder and multi-location snapshots remain readable and refreshable. Startup and ordinary scans use current user permissions. The explicit fast-scan action can launch a read-only NTFS helper through UAC and reuse it until application exit. Keep directory traversal available after a declined request.
 - Directory/table and treemap-focused layouts can be switched. Resizable regions, coordinated selection, type statistics and filters. Allocated size is the default, logical size is available.
 - Complete scans automatically save file-level history. Added, removed, resized and identifiable moved/renamed files. Retain ten records per scope with a configurable 2 GiB history budget and pinned records.
 - Content-verified duplicates across selected locations. Recommend keepers by preferred directory, user-approved batch selection, retain at least one physical file per group. Identify hard links separately.

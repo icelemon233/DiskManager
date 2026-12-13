@@ -35,7 +35,7 @@ Complete scans are saved automatically. Results remain usable while history save
 
 ## Permissions and file operations
 
-At startup, Windows asks you to authorize a read-only helper for fast NTFS scanning. If you decline, directory scanning remains available. **重新授权** (Authorize again) lets you retry. Other filesystems use directory traversal. The Windows package is unsigned.
+Startup and normal scans use your current permissions. Select **授权快扫** to request a read-only NTFS helper for this session. If you decline, **扫描** still uses directory traversal. The Windows package is unsigned.
 
 File operations require confirmation and recheck file identity before execution. System locations are protected from modification. Online-only cloud files are skipped during content verification unless you choose to download them. Files in the Recycle Bin continue to occupy space until the bin is emptied.
 

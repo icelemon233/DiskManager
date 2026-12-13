@@ -1,5 +1,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const assert = require('node:assert/strict');
 
 async function runWindowQa(win, client, directory, nativeTheme, trayMenu, authorizationRoot) {
   const output = path.join(directory, 'captures');
@@ -69,146 +70,78 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
   const copyChecks = [];
   const driveChecks = [];
   const progressChecks = [];
-  async function checkTaskProgress() {
-    const originalCall = client.call;
-    const previousJobs = await client.call('jobs.list');
-    let task = {
-      id: 'qa-progress',
-      kind: 'duplicates',
-      state: 'running',
-      phase: path.join(directory, '较长的任务目录'.repeat(12), '当前校验文件.txt'),
-      completed: 26848,
-      total: 50953,
-      issues: 175,
-      error: null,
-      result: null,
-      started: Date.now(),
-    };
-    const cancellations = [];
-    function publish(changes = {}) {
-      task = { ...task, ...changes };
-      win.webContents.send('disk:event', { name: 'jobs', data: [task] });
+  const trayCloseChecks = [];
+  let exitPromptChecks;
+  async function checkTrayClose() {
+    const { loadWindowPreferences } = require('./window-preferences.cjs');
+    for (const legacy of [undefined, false, true]) {
+      const profile = await fs.mkdtemp(path.join(directory, 'tray-preferences-'));
+      const file = path.join(profile, 'window-preferences.json');
+      const expected =
+        legacy === undefined
+          ? { theme: 'system', closeBehavior: 'tray' }
+          : { theme: 'dark', closeBehavior: legacy ? 'tray' : 'quit' };
+      if (legacy !== undefined)
+        await fs.writeFile(file, JSON.stringify({ ...expected, trayNoticeSeen: legacy }));
+      const preferences = await loadWindowPreferences(profile);
+      assert.deepEqual(preferences.get(), expected);
+      await preferences.update({ theme: 'light' });
+      assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), {
+        ...expected,
+        theme: 'light',
+      });
+      trayCloseChecks.push({
+        profile: legacy === undefined ? 'fresh' : `legacy-${legacy}`,
+        preserved: true,
+      });
     }
-    async function inspect(name, expectedPercent, expectedBars = 2) {
-      await wait(
-        `document.querySelectorAll('.task-progress [role=progressbar]').length === ${expectedBars}`,
-      );
-      await wait(
-        `Array.from(document.querySelectorAll('.task-progress [role=progressbar]')).every(bar => bar.getAttribute('aria-valuenow') === ${JSON.stringify(expectedPercent == null ? null : String(expectedPercent))})`,
-      );
-      if (expectedPercent != null)
-        await wait(
-          `Array.from(document.querySelectorAll('.task-progress [role=progressbar]')).every(bar => Math.abs(bar.querySelector('.progress-fill').getBoundingClientRect().width / bar.getBoundingClientRect().width * 100 - ${expectedPercent}) <= 1)`,
-        );
-      const values = await win.webContents
-        .executeJavaScript(`Array.from(document.querySelectorAll('.task-progress [role=progressbar]')).map(bar => {
-        const rect = bar.getBoundingClientRect(); const fill = bar.querySelector('.progress-fill');
-        const width = fill.getBoundingClientRect().width; const region = bar.closest('.job-strip') || bar.closest('.task-row');
-        return { height:rect.height, width:rect.width, fill:width, now:bar.getAttribute('aria-valuenow'), text:bar.getAttribute('aria-valuetext'), animation:getComputedStyle(fill).animationName, overflow:region.scrollWidth > region.clientWidth };
-      })`);
-      if (
-        values.some(
-          (value) =>
-            value.height < 10 ||
-            value.width < 60 ||
-            value.overflow ||
-            (expectedPercent != null &&
-              Math.abs((value.fill / value.width) * 100 - expectedPercent) > 1),
-        )
-      )
-        throw new Error('Task progress is too thin, clipped or inconsistent with its value');
-      await capture(name);
-      progressChecks.push({ name, values, passed: true });
-    }
+    const { dialog } = require('electron');
+    const originalMessageBox = dialog.showMessageBox;
+    const originalPreferences = await win.webContents.executeJavaScript(
+      'window.diskManager.preferences({})',
+    );
+    let messages = 0;
     try {
-      client.call = async function (method, params) {
-        if (method === 'jobs.cancel' && params.id === task.id) {
-          cancellations.push(params.id);
-          publish({ state: 'cancelled', phase: '已取消' });
-          return null;
-        }
-        return originalCall.call(this, method, params);
+      dialog.showMessageBox = async () => {
+        messages++;
+        return { response: 1, checkboxChecked: false };
       };
-      await click(
-        "Array.from(document.querySelectorAll('.sidebar button')).find(button => button.textContent === '后台任务')",
+      await win.webContents.executeJavaScript(
+        "window.diskManager.preferences({closeBehavior:'tray'})",
       );
-      win.setSize(1440, 940);
-      nativeTheme.themeSource = 'light';
-      win.webContents.send('disk:event', {
-        name: 'preferences',
-        data: { theme: 'light', nativeTheme: 'light', closeBehavior: 'quit', qa: true },
-      });
-      publish();
-      await inspect('progress-known-light', 52.6);
-      win.setSize(920, 680);
-      nativeTheme.themeSource = 'dark';
-      win.webContents.send('disk:event', {
-        name: 'preferences',
-        data: { theme: 'dark', nativeTheme: 'dark', closeBehavior: 'quit', qa: true },
-      });
-      publish({ completed: 9000000, total: 10000000, issues: 123456 });
-      await inspect('progress-known-dark-narrow', 90);
-      publish({ completed: 0, total: 100, issues: 0 });
-      await inspect('progress-zero', 0);
-      publish({ completed: 105, total: 100 });
-      await inspect('progress-clamped', 100);
-      publish({ completed: 12345, total: null });
-      await inspect('progress-unknown', null);
-      if (
-        await win.webContents.executeJavaScript(
-          "document.querySelectorAll('.progress-value').length !== 0",
-        )
-      )
-        throw new Error('Unknown progress displays a percentage');
-      win.webContents.debugger.attach('1.3');
-      await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', {
-        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
-      });
-      await wait(
-        "Array.from(document.querySelectorAll('.progress-fill')).every(fill => getComputedStyle(fill).animationName === 'none')",
-      );
-      await inspect('progress-reduced-motion', null);
-      await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] });
-      win.webContents.debugger.detach();
-      publish({ completed: 0, total: 0 });
-      await inspect('progress-zero-total', null);
-      publish({ id: 'qa-progress-queued', state: 'queued', total: null, phase: '等待当前任务' });
-      await inspect('progress-queued', null);
-      if (
-        await win.webContents.executeJavaScript(
-          "Array.from(document.querySelectorAll('.progress-fill')).some(fill => getComputedStyle(fill).animationName !== 'none')",
-        )
-      )
-        throw new Error('Queued progress is animated as active work');
-      publish({ state: 'running', completed: 40, total: 100 });
-      await wait(
-        "document.querySelector('.job-strip [role=progressbar]')?.getAttribute('aria-valuenow') === '40'",
-      );
-      await click('document.querySelector(\'.job-strip button[aria-label="取消当前任务"]\')');
-      await wait("!document.querySelector('.job-strip')");
-      if (cancellations.length !== 1) throw new Error('Progress cancel action did not route once');
-      await inspect('progress-cancelled', 40, 1);
-      publish({ id: 'qa-progress-failed', state: 'failed', error: '测试文件读取失败' });
-      await wait("!!document.querySelector('.error-banner')");
-      await click("document.querySelector('.error-banner button')");
-      await inspect('progress-failed', 40, 1);
-      publish({
-        id: 'qa-progress-complete',
-        state: 'complete',
-        completed: 100,
-        total: 100,
-        error: null,
-      });
-      await inspect('progress-complete', 100, 1);
-    } finally {
-      if (win.webContents.debugger.isAttached()) {
-        await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [] });
-        win.webContents.debugger.detach();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await win.webContents.executeJavaScript("window.diskManager.window('close')");
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        assert.equal(win.isDestroyed(), false);
+        assert.equal(win.isVisible(), false, 'Close should hide directly into the tray');
+        assert.equal(
+          client.child.exitCode,
+          null,
+          'Closing to the tray must keep the worker running',
+        );
+        trayMenu.items.find((item) => item.id === 'open').click();
+        assert.equal(win.isVisible(), true, 'Tray open must restore the existing window');
       }
-      client.call = originalCall;
-      win.webContents.send('disk:event', { name: 'jobs', data: previousJobs });
-      win.webContents.send('disk:event', { name: 'notice', data: null });
+      assert.equal(messages, 0, 'Closing to the tray must not display a confirmation');
+      trayCloseChecks.push({ closeRestoreCycles: 2, messages, workerPreserved: true });
+    } finally {
+      dialog.showMessageBox = originalMessageBox;
+      await win.webContents.executeJavaScript(
+        `window.diskManager.preferences(${JSON.stringify(originalPreferences)})`,
+      );
     }
+  }
+  async function checkTaskProgress() {
+    progressChecks.push(
+      ...(await require('./task-center-qa.cjs').runTaskCenterQa({
+        win,
+        client,
+        directory,
+        wait,
+        click,
+        capture,
+      })),
+    );
   }
   async function checkDriveSelection() {
     const originalCall = client.call;
@@ -288,7 +221,8 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
         requests.length !== 1 ||
         requests[0].roots.length !== 1 ||
         requests[0].roots[0] !== secondRoot ||
-        requests[0].fast !== true
+        requests[0].fast !== (overview.scanAuthorization?.state === 'ready') ||
+        requests[0].authorize
       )
         throw new Error('Drive scan did not submit exactly the selected volume');
       const breadcrumb = await win.webContents.executeJavaScript(
@@ -566,17 +500,20 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
     );
     for (const save of saves) await finishJob(save.id);
     await navigate('历史对比');
-    await wait("document.querySelectorAll('.history-row input[type=checkbox]').length >= 2");
+    await wait("document.querySelectorAll('.history-record input[type=checkbox]').length >= 2");
     await capture('audit-history');
     await win.webContents.executeJavaScript(
-      "Array.from(document.querySelectorAll('.history-row input[type=checkbox]')).slice(0,2).forEach(input=>input.click())",
+      "Array.from(document.querySelectorAll('.history-record input[type=checkbox]')).slice(0,2).forEach(input=>input.click())",
     );
     await click(
       "Array.from(document.querySelectorAll('.page-slot:not([hidden]) button')).find(button=>button.textContent==='比较所选')",
     );
     await wait("!!document.querySelector('.diff-section')");
     await capture('audit-history-diff');
-    await click("document.querySelector('.history-row .record-name button')");
+    await click("document.querySelector('.history-record button[aria-haspopup=menu]')");
+    await click(
+      "Array.from(document.querySelectorAll('.action-menu:popover-open button')).find(button=>button.textContent==='重命名')",
+    );
     await capture('audit-history-rename');
     await closeDialog();
     await navigate('清理');
@@ -607,9 +544,7 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
     await capture('audit-tasks');
     await navigate('空间分析');
     await click('document.querySelector(\'button[aria-label="矩形树图布局"]\')');
-    await click(
-      "Array.from(document.querySelectorAll('.breadcrumb-row button')).find(button=>button.textContent==='类型')",
-    );
+    await click("document.querySelector('.layout-map .types-panel .text-button')");
     await capture('audit-types');
     await closeDialog();
     await click('document.querySelector(\'button[title="导出扫描结果"]\')');
@@ -628,6 +563,45 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
     await navigate('后台任务');
     await capture('audit-tasks-narrow');
   }
+  if (process.argv.includes('--qa-caption-only')) {
+    await wait("!!document.querySelector('.settings-page')");
+    await require('./window-controls-qa.cjs').checkWindowControls({
+      win,
+      directory,
+      wait,
+      trayMenu,
+    });
+    return output;
+  }
+  if (process.argv.includes('--qa-exit-only')) {
+    await wait("!!document.querySelector('.settings-page')");
+    exitPromptChecks = await require('./task-exit-qa.cjs').checkTaskExit(win, client);
+    await fs.writeFile(
+      path.join(output, 'exit-checks.json'),
+      JSON.stringify(exitPromptChecks, null, 2),
+    );
+    return output;
+  }
+  if (process.argv.includes('--qa-progress-only') || process.argv.includes('--qa-redesign-only')) {
+    await wait("!!document.querySelector('.settings-page')");
+    if (process.argv.includes('--qa-progress-only')) {
+      await checkTaskProgress();
+      await fs.writeFile(
+        path.join(output, 'progress-checks.json'),
+        JSON.stringify({ progressChecks, errors, native: await client.call('meta') }, null, 2),
+      );
+      if (errors.length) throw new Error('Progress QA found renderer errors');
+    } else
+      await require('./redesign-qa.cjs').runRedesignQa({
+        win,
+        client,
+        directory,
+        wait,
+        click,
+        capture,
+      });
+    return output;
+  }
   await wait(
     "!!document.querySelector('.tree-table-scroll') && !!document.querySelector('.tree-grid-row[data-position]')",
   );
@@ -645,21 +619,28 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
   await wait(
     'document.querySelector(\'.tree-grid-row[data-position="1"]\')?.getAttribute("aria-selected") === "true"',
   );
-  const originalWidth = await win.webContents.executeJavaScript(
-    'document.querySelector(\'.tree-grid-row[role="row"]\').style.gridTemplateColumns',
-  );
-  await win.webContents.executeJavaScript(
-    'document.querySelector(\'.column-resizer\').dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowRight", bubbles:true}))',
+  const columnWidth =
+    "document.querySelector('.column-resizer').parentElement.getBoundingClientRect().width";
+  const originalWidth = await win.webContents.executeJavaScript(columnWidth);
+  async function resizeColumn(key) {
+    await win.webContents.executeJavaScript(
+      `document.querySelector('.column-resizer').dispatchEvent(new KeyboardEvent("keydown", {key:${JSON.stringify(key)}, bubbles:true}))`,
+    );
+  }
+  await resizeColumn('ArrowRight');
+  await wait(`Math.abs(${columnWidth} - ${originalWidth + 12}) <= 1`);
+  await resizeColumn('ArrowLeft');
+  await wait(`Math.abs(${columnWidth} - ${originalWidth}) <= 1`);
+  await resizeColumn('Home');
+  await wait(
+    "document.querySelector('.tree-grid-header').style.gridTemplateColumns.includes('minmax')",
   );
   await wait(
-    `document.querySelector('.tree-grid-row[role="row"]').style.gridTemplateColumns !== ${JSON.stringify(originalWidth)}`,
-  );
-  await win.webContents.executeJavaScript(
-    'document.querySelector(\'.column-resizer\').dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowLeft", bubbles:true}))',
+    "document.querySelector('.tree-table-scroll').scrollWidth <= document.querySelector('.tree-table-scroll').clientWidth",
   );
   await capture('table-dark');
   await checkCopyFeedback(
-    "Array.from(document.querySelectorAll('.selection-bar button')).find(button => button.textContent === '复制路径')",
+    "Array.from(document.querySelectorAll('.selection-actions button')).find(button => button.textContent === '复制路径')",
     await win.webContents.executeJavaScript(
       'document.querySelector(\'.tree-grid-row[aria-selected="true"] .ellipsis\').title',
     ),
@@ -687,6 +668,9 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
   await hoverAt(0.5, 0.5);
   win.setSize(920, 680);
   await wait("!document.querySelector('.map-tooltip')");
+  await wait(
+    "document.querySelector('.tree-table-scroll').scrollWidth <= document.querySelector('.tree-table-scroll').clientWidth",
+  );
   await capture('table-narrow');
   await hoverAt(0.95, 0.95);
   await capture('tooltip-narrow');
@@ -730,7 +714,17 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
     await auditPages();
     await checkDriveSelection();
     await checkTaskProgress();
+    await require('./redesign-qa.cjs').runRedesignQa({
+      win,
+      client,
+      directory,
+      wait,
+      click,
+      capture,
+    });
   }
+  await checkTrayClose();
+  exitPromptChecks = await require('./task-exit-qa.cjs').checkTaskExit(win, client);
   const trayBounds = {
     x: win.getBounds().x + 100,
     y: win.getBounds().y + 100,
@@ -769,6 +763,8 @@ async function runWindowQa(win, client, directory, nativeTheme, trayMenu, author
         copyChecks,
         driveChecks,
         progressChecks,
+        trayCloseChecks,
+        exitPromptChecks,
         errors,
         native,
         authorization,

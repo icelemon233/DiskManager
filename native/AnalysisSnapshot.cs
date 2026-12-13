@@ -12,7 +12,7 @@ internal interface IAnalysisIndex
     }
     SnapshotInfo Metadata();
     object Query(QueryRequest query, CancellationToken cancellation = default);
-    object Summary(string? scope = null);
+    object Summary(string? scope = null, string metric = "allocated");
     object Types(string? scope, int offset);
     IndexedEntry? Find(string path);
     IEnumerable<IndexedEntry> All(QueryRequest? query = null);
@@ -35,7 +35,7 @@ internal sealed class AnalysisSnapshot : IAnalysisIndex
     public string? FilePath => null;
     public SnapshotInfo Metadata() => metadata;
     private sealed record TypeData(string Extension, long Count, long Size, long Allocated);
-    private sealed record SummaryData(long Count, long Size, long Allocated, TypeData[] Types, string[] Issues);
+    private sealed record SummaryData(long Count, long Size, long Allocated, long FolderCount, TypeData[] Types, string[] Issues);
 
     private AnalysisSnapshot(IndexedEntry[] rows, Dictionary<string, int> paths, Dictionary<string, int[]> children,
         SnapshotInfo metadata, string[] issues)
@@ -320,16 +320,17 @@ internal sealed class AnalysisSnapshot : IAnalysisIndex
             }
             var types = grouped.Select(pair => new TypeData(pair.Key, pair.Value.Count, pair.Value.Size, pair.Value.Allocated))
                 .OrderByDescending(type => type.Allocated).ThenBy(type => type.Extension, StringComparer.Ordinal).ToArray();
-            return new(count, size, allocated, types, Issues.Take(100).ToArray());
+            long folders = All(new(DirectoriesOnly: true, Scope: scope)).LongCount(row => row.File.Parent.Length > 0 && row.File.Path != scope);
+            return new(count, size, allocated, folders, types, Issues.Take(100).ToArray());
         });
     }
 
-    public object Summary(string? scope = null)
+    public object Summary(string? scope = null, string metric = "allocated")
     {
         var summary = Summarize(scope);
         return summary with
         {
-            Types = summary.Types.Take(100).ToArray()
+            Types = (metric == "size" ? summary.Types.OrderByDescending(type => type.Size).ThenBy(type => type.Extension, StringComparer.Ordinal) : summary.Types.AsEnumerable()).Take(100).ToArray()
         };
     }
 

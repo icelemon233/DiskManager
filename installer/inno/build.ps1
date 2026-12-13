@@ -13,6 +13,19 @@ Set-StrictMode -Version Latest
 $innoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $innoProduct = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'product.json') -Raw | ConvertFrom-Json
 if(-not $QaRoot -and $QaTheme -ne 'system'){throw 'Forced appearance is available only in an isolated QA build.'}
+$innoWebProperty = $innoProduct.PSObject.Properties['RequiresWebView2']
+if($innoWebProperty -and $innoWebProperty.Value -isnot [bool]){throw 'RequiresWebView2 must be a boolean.'}
+$innoRequiresWebView2 = if($innoWebProperty){$innoWebProperty.Value}else{$innoProduct.Kind -in @('fan','landrop','media')}
+$innoRequirementsProperty = $innoProduct.PSObject.Properties['UiRequirements']
+$innoRequirements = if($innoRequirementsProperty){[string]$innoRequirementsProperty.Value}else{
+  $runtimeText = switch($innoProduct.Kind){
+    'fan' {'需要 .NET Framework 4.8。'}
+    'landrop' {'运行库已包含在安装包中。'}
+    default {'需要 Windows 11 x64；运行库已包含在安装包中。'}
+  }
+  if($innoRequiresWebView2){$runtimeText += ' 缺少 WebView2 时会联网安装。'}
+  $runtimeText
+}
 $innoToolchain = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'toolchain.json') -Raw | ConvertFrom-Json
 $innoPayload = [IO.Path]::GetFullPath($PayloadDirectory)
 $innoOutput = [IO.Path]::GetFullPath($OutputFile)
@@ -69,7 +82,7 @@ $innoManifest = Join-Path $innoWork 'payload-files.txt'
 $innoLicenseFiles=@(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'licenses') -File | Sort-Object Name)
 $innoOwnedPaths=@($innoFiles | ForEach-Object {[IO.Path]::GetRelativePath($innoPayload,$_.FullName)}) + @($innoLicenseFiles | ForEach-Object {'licenses\installer-ui\'+$_.Name})
 [IO.File]::WriteAllLines($innoManifest,$innoOwnedPaths,[Text.UTF8Encoding]::new($true))
-if($innoProduct.Kind -notin @('network','disk')){
+if($innoRequiresWebView2){
   if(-not $WebViewBootstrapper){$WebViewBootstrapper = Join-Path $innoRoot $innoProduct.Bootstrapper}
   if(-not (Test-Path -LiteralPath $WebViewBootstrapper)){
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $WebViewBootstrapper) | Out-Null
@@ -115,6 +128,31 @@ try{
   }finally{$innoGraphics.Dispose();$innoHeader.Dispose()}
 }finally{$innoImage.Dispose()}
 
+$innoBackgroundProperty = $innoProduct.PSObject.Properties['BackgroundExecutables']
+if($innoBackgroundProperty -and $innoBackgroundProperty.Value -isnot [array]){throw 'BackgroundExecutables must be an array.'}
+$innoBackgroundExecutables = if($innoBackgroundProperty){@($innoBackgroundProperty.Value)}else{
+  switch($innoProduct.Kind){
+    'fan' {@('FanController.Worker.exe','cinna-fanCon.exe')}
+    'network' {@('resources/native/NetworkToolbox.Native.exe')}
+    'disk' {@('resources/native/DiskManager.Native.exe')}
+    default {@()}
+  }
+}
+
+$innoMaintenanceProperty = $innoProduct.PSObject.Properties['MaintenanceHelper']
+$innoMaintenanceHelper = if($innoMaintenanceProperty){[string]$innoMaintenanceProperty.Value}else{
+  switch($innoProduct.Kind){
+    'landrop' {'LanDrop.exe'}
+    'network' {'resources/native/NetworkToolbox.Native.exe'}
+    default {''}
+  }
+}
+if($innoMaintenanceHelper){
+  $maintenanceFile = [IO.Path]::GetFullPath((Join-Path $innoPayload $innoMaintenanceHelper))
+  if(-not $maintenanceFile.StartsWith($innoPayload+'\',[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetExtension($maintenanceFile) -ne '.exe' -or -not (Test-Path -LiteralPath $maintenanceFile -PathType Leaf)){throw 'The standalone maintenance helper must belong to the application payload.'}
+  $innoMaintenanceHelper = [IO.Path]::GetRelativePath($innoPayload,$maintenanceFile).Replace('/','\')
+}
+
 $innoValues = [ordered]@{
   ProductName=$innoProduct.Name; ProductKind=$innoProduct.Kind; AppVersion=$Version
   SetupId=$innoProduct.Id; Executable=$innoProduct.Executable; UserFolder=$innoProduct.UserFolder
@@ -122,10 +160,12 @@ $innoValues = [ordered]@{
   IconFile=(Join-Path $innoRoot $innoProduct.Icon); ShortcutIcon=$innoProduct.ShortcutIcon.Replace('${version}',$Version).Replace('/', '\')
   ArtworkDirectory=$innoWork; PayloadDirectory=$innoPayload; PayloadManifest=$innoManifest
   OutputDirectory=(Split-Path -Parent $innoOutput); OutputName=[IO.Path]::GetFileNameWithoutExtension($innoOutput)
+  MaintenanceHelper=$innoMaintenanceHelper
   WebViewBootstrapper=$WebViewBootstrapper; WebViewHash=$innoWebHash
   WelcomeText=$innoProduct.WelcomeText; ClosePrompt=$innoProduct.ClosePrompt
   UiDescription=$innoProduct.Description
-  UiRequirements=$(switch($innoProduct.Kind){'fan'{'需要 .NET Framework 4.8；缺少 WebView2 时会联网安装。'} 'landrop'{'缺少 WebView2 时会联网安装；无需另装 Python。'} 'network'{'需要 Windows 11 x64；运行库已包含在安装包中。'} 'disk'{'需要 Windows 11 x64；运行库已包含在安装包中。'}})
+  UiRequirements=$innoRequirements
+  RequiresWebView2=$(if($innoRequiresWebView2){'1'}else{'0'})
   DataDirectory=$innoProduct.DataDirectory; LegacyKey=$innoProduct.LegacyKey
   SetupMutex=('Local\Cinna.'+$innoProduct.Name+'.Setup,Global\Cinna.'+$innoProduct.Name+'.Setup'); InstallingMutex=$innoProduct.InstallingMutex
   RunningMutex=$innoProduct.RunningMutex; LaunchArguments=''; MaintenanceArguments=''; LaunchFlags=''
@@ -149,7 +189,7 @@ if($QaRoot){
   $innoValues.StartMenuDirectory=$QaRoot+'\shortcuts\start\'+$innoProduct.Name
   $innoValues.LaunchFlags='unchecked'
   if($innoProduct.Kind -eq 'landrop'){
-    $innoValues.LaunchArguments='--state-dir "'+$QaRoot+'\data"'
+    $innoValues.LaunchArguments='--test-data --qa-loopback --state-dir "'+$QaRoot+'\data"'
     $innoValues.MaintenanceArguments=$innoValues.LaunchArguments
   }
   if($innoProduct.Kind -eq 'fan'){$innoValues.LaunchArguments='--ui-qa'}
@@ -163,12 +203,23 @@ $innoDefines = foreach($innoEntry in $innoValues.GetEnumerator()){
 [IO.File]::WriteAllLines($innoConfig,$innoDefines,[Text.UTF8Encoding]::new($true))
 $innoCleanup = @($innoProduct.LegacyFiles | ForEach-Object {'    DeleteFile(ExpandConstant(''{app}\'+$_.Replace('/','\').Replace('''','''''')+'''));'})
 [IO.File]::WriteAllLines((Join-Path $innoWork 'legacy-cleanup.iss'),$innoCleanup,[Text.UTF8Encoding]::new($true))
+$innoProcessChecks = foreach($relative in $innoBackgroundExecutables){
+  if($relative -isnot [string] -or [string]::IsNullOrWhiteSpace($relative) -or $relative.Contains([char]0) -or [IO.Path]::GetExtension($relative) -ne '.exe'){throw 'Invalid background executable path.'}
+  $candidate = [IO.Path]::GetFullPath((Join-Path $innoPayload $relative))
+  if(-not $candidate.StartsWith($innoPayload+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Background executable path escapes its installation.'}
+  $suffix = [IO.Path]::GetRelativePath($innoPayload,$candidate).Replace('\','\\').Replace("'","\'").Replace("'","''")
+  "    Query := Query + ' OR ExecutablePath = ''' + QueryPath + '"+$suffix+"''';"
+}
+[IO.File]::WriteAllLines((Join-Path $innoWork 'process-paths.iss'),@($innoProcessChecks),[Text.UTF8Encoding]::new($true))
 & $CompilerPath /Qp ('/DBuildConfig='+$innoConfig) ('/I'+$innoWork) (Join-Path $PSScriptRoot 'setup.iss')
 if($LASTEXITCODE -ne 0){throw 'Inno Setup compilation failed.'}
 $innoDigest = (Get-FileHash -LiteralPath $innoOutput -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText((Join-Path $innoRecords 'installer.sha256'),$innoDigest+'  '+[IO.Path]::GetFileName($innoOutput)+[Environment]::NewLine,[Text.Encoding]::ASCII)
 $innoRecord = [ordered]@{
   product=$innoProduct.Name;version=$Version;engine='Inno Setup';engineVersion=$innoToolchain.version
+  maintenanceHelper=$innoMaintenanceHelper
+  backgroundExecutables=@($innoBackgroundExecutables)
+  requiresWebView2=$innoRequiresWebView2
   setupId=$innoValues.SetupId;qaRoot=$QaRoot;sha256=$innoDigest;outputFile=$innoOutput
   sharedScriptSha256=(Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'setup.iss') -Algorithm SHA256).Hash.ToLowerInvariant()
   interface='Cinna native scene installer';uiCompiler='Zig 0.15.2'

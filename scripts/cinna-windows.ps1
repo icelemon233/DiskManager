@@ -14,7 +14,7 @@ function Test-CinnaWithin([string]$Parent,[string]$Child) {
 function Assert-CinnaPlainPath([string]$Path) {
   $cursor=[IO.Path]::GetFullPath($Path)
   while($cursor.Length -gt 3){
-    if(Test-Path -LiteralPath $cursor){if((Get-Item -LiteralPath $cursor).Attributes -band [IO.FileAttributes]::ReparsePoint){throw ('Linked paths are not accepted: '+$cursor)}}
+    if(Test-Path -LiteralPath $cursor){if([IO.File]::GetAttributes($cursor) -band [IO.FileAttributes]::ReparsePoint){throw ('Linked paths are not accepted: '+$cursor)}}
     $cursor=[IO.Path]::GetDirectoryName($cursor)
   }
 }
@@ -186,10 +186,18 @@ function Invoke-CinnaInstaller([string]$Installer,$Installation,[string]$LogFile
   while(-not $process.WaitForExit(1000)){ }
   if($process.ExitCode -ne 0){throw ('Installer exited with code '+$process.ExitCode+'; see '+$LogFile)}
 }
+function Get-CinnaRestoreWindowStyle([string]$State) {
+  # SW_HIDE consumes the first ShowWindow call, even if that call happens
+  # minutes later. An interactive tray app hides itself via --restore-window=tray.
+  # Use SW_HIDE only for a headless process, never for a window the user can open.
+  if($State -in @('normal','maximized','minimized','tray')){return 'Normal'}
+  return 'Hidden'
+}
 function Restore-CinnaState($Installation,[string]$State,[string]$DataDirectory) {
   if($State -eq 'closed'){return}
   $restoreArguments=if($State -eq 'headless'){@('--headless')}else{@('--restore-window='+$State)}
-  Start-Process -FilePath $Installation.executable -ArgumentList $restoreArguments -WorkingDirectory $Installation.directory -WindowStyle Hidden | Out-Null
+  $style=Get-CinnaRestoreWindowStyle $State
+  Start-Process -FilePath $Installation.executable -ArgumentList $restoreArguments -WorkingDirectory $Installation.directory -WindowStyle $style | Out-Null
   for($i=0;$i -lt 30;$i++){
     Start-Sleep -Seconds 1
     try{$status=Read-CinnaMaintenance $Installation $DataDirectory;if($status.healthy -and $status.windowState -eq $State){return}}catch{ }

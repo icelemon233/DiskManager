@@ -7,25 +7,30 @@ import {
   HardDrive,
   History as HistoryIcon,
   ListChecks,
-  Minus,
   Pin,
   PinOff,
   Settings as SettingsIcon,
-  Square,
   X,
 } from 'lucide-react';
-import { actionLabels, bridge, bytes, call, jobLabels, message } from './shared/api';
+import { actionLabels, bridge, bytes, call, filename, message } from './shared/api';
+import {
+  onViewPreferenceFailure,
+  readViewPreference,
+  saveViewPreference,
+} from './shared/viewPreferences';
 import { Modal, VirtualList } from './shared/components';
-import { TaskProgress } from './shared/TaskProgress';
-import type { CachePlan, Job, OperationPlan, Overview, WindowPreferences } from './shared/types';
+import { TaskCenter } from './features/tasks/TaskCenter';
+import { useTaskCenter } from './features/tasks/useTaskCenter';
+import { Tasks } from './features/tasks/TasksPage';
+import { WindowControls } from './shared/WindowControls';
+import type { Job, OperationPlan, Overview, Plan, WindowPreferences } from './shared/types';
 import { Analysis } from './features/Analysis';
 import { History } from './features/History';
 import { DuplicateFiles } from './features/Duplicates';
 import { Cleanup } from './features/Cleanup';
 import { Settings } from './features/Settings';
-import { OperationHistory, Tasks } from './features/Activity';
+import { OperationHistory } from './features/Activity';
 
-type Plan = { kind: 'files'; plan: OperationPlan } | { kind: 'tool'; plan: CachePlan };
 const navigation = [
   { id: 'analysis', name: '空间分析', icon: HardDrive },
   { id: 'history', name: '历史对比', icon: HistoryIcon },
@@ -34,6 +39,34 @@ const navigation = [
   { id: 'operations', name: '操作记录', icon: ListChecks },
   { id: 'tasks', name: '后台任务', icon: Activity },
 ];
+
+const pathGraphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+function PlanPath({ value, destination = false }: { value: string; destination?: boolean }) {
+  const name = filename(value);
+  const nameIndex = value.lastIndexOf(name);
+  const splitIndex = nameIndex > 0 && value[nameIndex - 1] === '\\' ? nameIndex - 1 : nameIndex;
+  const prefix = value.slice(0, splitIndex);
+  const suffix = Array.from(
+    pathGraphemes.segment(value.slice(splitIndex)),
+    ({ segment }) => segment,
+  );
+  const leading = suffix.slice(0, -12).join('');
+  const trailing = suffix.slice(-12).join('');
+  const Tag = destination ? 'small' : 'span';
+  return (
+    <Tag className="path plan-path" title={value}>
+      {destination && <span className="plan-path-arrow">→</span>}
+      <span className="plan-path-text">
+        {prefix && <span className="plan-path-prefix">{prefix}</span>}
+        <span className="plan-path-name">
+          {leading && <span className="plan-path-leading">{leading}</span>}
+          <span className="plan-path-trailing">{trailing}</span>
+        </span>
+      </span>
+    </Tag>
+  );
+}
 
 function PlanDialog({
   value,
@@ -69,11 +102,13 @@ function PlanDialog({
             render={(item) => (
               <div className="plan-row">
                 <div className="record-name">
-                  <span className="path" title={item.path}>
-                    {item.path}
-                  </span>
-                  {item.destination && <small className="path">→ {item.destination}</small>}
-                  {item.error && <small className="error-text">{item.error}</small>}
+                  <PlanPath value={item.path} />
+                  {item.destination && <PlanPath value={item.destination} destination />}
+                  {item.error && (
+                    <small className="error-text" title={item.error}>
+                      {item.error}
+                    </small>
+                  )}
                 </div>
                 <span>{item.error ? '跳过' : bytes(item.allocated)}</span>
               </div>
@@ -133,14 +168,18 @@ export default function App() {
       },
   );
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [jobsReady, setJobsReady] = useState(false);
+  const [taskOpen, setTaskOpen] = useState(false);
+  const jobGeneration = useRef(0);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState<{ message: string; duration: number } | null>(null);
-  const [pinned, setPinned] = useState(localStorage.getItem('disk-sidebar-pinned') !== 'false');
+  const [pinned, setPinned] = useState(() => readViewPreference('disk-sidebar-pinned') !== 'false');
   const [hover, setHover] = useState(false);
   const [caption, setCaption] = useState({ hovered: 0, pressed: 0 });
   const [maximized, setMaximized] = useState(false);
   const [plan, setPlan] = useState<Plan | null>(null);
+  const [cleanupPreview, setCleanupPreview] = useState<{ id: string; value: Plan } | null>(null);
   const seenJobs = useRef(new Set<string>());
   const leaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const overviewGeneration = useRef(0);
@@ -150,17 +189,23 @@ export default function App() {
   const refresh = useCallback(() => {
     const generation = ++overviewGeneration.current;
     run(async () => {
-      const value = await call<Overview>('overview');
-      if (generation === overviewGeneration.current) {
-        setOverview(value);
-        setVersion((value) => value + 1);
+      try {
+        const value = await call<Overview>('overview');
+        if (generation === overviewGeneration.current) {
+          setOverview(value);
+          setVersion((value) => value + 1);
+        }
+      } catch (error) {
+        if (generation === overviewGeneration.current) throw error;
       }
     });
   }, [run]);
   const applyJobs = useCallback(
     (value: Job[]) => {
       if (!Array.isArray(value)) return;
+      jobGeneration.current++;
       setJobs(value);
+      setJobsReady(true);
       for (const job of value) {
         if (
           !['complete', 'failed', 'cancelled'].includes(job.state) ||
@@ -168,12 +213,12 @@ export default function App() {
         )
           continue;
         seenJobs.current.add(job.id);
-        if (job.kind === 'authorization') {
+        if (job.kind === 'authorization' || (job.kind === 'scan' && job.state === 'cancelled')) {
           refresh();
           continue;
         }
         if (job.state === 'failed') {
-          setError(job.error ?? '任务失败。');
+          refresh();
           continue;
         }
         if (job.kind === 'plan' && job.state === 'complete')
@@ -181,20 +226,21 @@ export default function App() {
             const completed = await call<Job>('jobs.result', { id: job.id });
             setPlan({ kind: 'files', plan: completed.result as OperationPlan });
           });
-        else if (job.kind === 'cache-preview' && job.state === 'complete')
+        else if (['cache-preview', 'rule-preview'].includes(job.kind) && job.state === 'complete')
           run(async () => {
             const completed = await call<Job>('jobs.result', { id: job.id });
-            setPlan(completed.result as Plan);
+            setCleanupPreview({
+              id: job.id,
+              value:
+                job.kind === 'rule-preview'
+                  ? { kind: 'files', plan: completed.result as OperationPlan }
+                  : (completed.result as Plan),
+            });
           });
         else if (job.state === 'complete') {
-          if (!['snapshot-save', 'refresh'].includes(job.kind))
-            setNotice({
-              message: `${jobLabels[job.kind] ?? '任务'}已完成${job.issues ? `，${job.issues} 项需查看` : ''}`,
-              duration: 5000,
-            });
+          if (['operations', 'cache'].includes(job.kind)) setCleanupPreview(null);
           refresh();
         }
-        if (job.error) setError(job.error);
       }
     },
     [refresh, run],
@@ -202,11 +248,14 @@ export default function App() {
   useEffect(() => {
     refresh();
     run(async () => {
+      const generation = jobGeneration.current;
       const initial = await call<Job[]>('jobs.list');
+      if (generation !== jobGeneration.current) return;
       initial
         .filter((job) => ['complete', 'failed', 'cancelled'].includes(job.state))
         .forEach((job) => seenJobs.current.add(job.id));
       setJobs(initial);
+      setJobsReady(true);
     });
     if (!window.diskManager) return;
     return bridge().subscribe((event) => {
@@ -225,8 +274,15 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
+  useEffect(
+    () =>
+      onViewPreferenceFailure(() =>
+        setNotice({ message: '布局偏好暂时无法保存，本次仍可使用。', duration: 4000 }),
+      ),
+    [],
+  );
   useEffect(() => {
-    localStorage.setItem('disk-sidebar-pinned', String(pinned));
+    saveViewPreference('disk-sidebar-pinned', String(pinned));
   }, [pinned]);
   useEffect(() => {
     if (!notice) return;
@@ -234,37 +290,43 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [notice]);
   const activeJobs = jobs.filter((job) => ['running', 'queued'].includes(job.state));
-  const running = activeJobs.find((job) => job.kind !== 'snapshot-save') ?? activeJobs[0];
+  const taskCenter = useTaskCenter(jobs, jobsReady);
+  const acknowledgementRequests = useRef(new Set<string>());
+  const acknowledgeTask = useCallback(
+    (job: Job) => {
+      if (acknowledgementRequests.current.has(job.id)) return;
+      acknowledgementRequests.current.add(job.id);
+      run(async () => {
+        try {
+          await call('jobs.acknowledge', { id: job.id });
+        } catch (error) {
+          acknowledgementRequests.current.delete(job.id);
+          throw error;
+        }
+      });
+    },
+    [run],
+  );
+  const cancelTask = useCallback(
+    (job: Job) => run(() => call('jobs.cancel', { id: job.id })),
+    [run],
+  );
+  const exportCurrent = () => run(() => bridge().export('snapshot', {}));
   const busy = activeJobs.some((job) => job.kind !== 'snapshot-save');
-  const expanded = pinned || hover;
+  const expanded = pinned || hover || taskOpen;
+  useEffect(() => setTaskOpen(false), [page]);
   return (
     <div className={`app-shell ${pinned ? 'pinned' : 'unpinned'}`}>
       <header className="titlebar">
         <img src="./icon.png" alt="" />
         <span>DiskManager</span>
         {window.diskManager?.startup.qa && <small>测试</small>}
-        <div className="caption-buttons">
-          {[
-            { id: 8, action: 'minimize', label: '最小化', icon: <Minus /> },
-            {
-              id: 9,
-              action: 'maximize',
-              label: maximized ? '还原' : '最大化',
-              icon: maximized ? <Copy /> : <Square />,
-            },
-            { id: 20, action: 'close', label: '关闭', icon: <X /> },
-          ].map((button) => (
-            <button
-              key={button.id}
-              tabIndex={-1}
-              aria-label={button.label}
-              className={`${button.action} ${caption.hovered === button.id ? 'hovered' : ''} ${caption.pressed === button.id ? 'pressed' : ''}`}
-              onClick={() => bridge().window(button.action)}
-            >
-              {button.icon}
-            </button>
-          ))}
-        </div>
+        <WindowControls
+          maximized={maximized}
+          hovered={caption.hovered}
+          pressed={caption.pressed}
+          onAction={(action) => bridge().window(action)}
+        />
       </header>
       <aside
         className={`sidebar ${expanded ? 'expanded' : ''}`}
@@ -294,32 +356,46 @@ export default function App() {
             >
               <item.icon size={18} strokeWidth={1.65} />
               <span>{item.name}</span>
-              {item.id === 'tasks' && busy && <i className="activity-dot" />}
             </button>
           ))}
         </nav>
-        <div className="sidebar-footer">
-          <button
-            title={expanded ? undefined : '设置'}
-            className={`nav-item ${page === 'settings' ? 'selected' : ''}`}
-            aria-current={page === 'settings' ? 'page' : undefined}
-            onClick={() => setPage('settings')}
-          >
-            <SettingsIcon size={18} strokeWidth={1.65} />
-            <span>设置</span>
-          </button>
-          {expanded && (
+        <div className="sidebar-bottom">
+          <TaskCenter
+            flows={taskCenter.sorted}
+            suggested={taskCenter.suggested}
+            activeCount={taskCenter.activeCount}
+            expandedSidebar={expanded}
+            open={taskOpen}
+            onOpenChange={setTaskOpen}
+            acknowledge={acknowledgeTask}
+            cancel={cancelTask}
+            showAll={() => setPage('tasks')}
+            currentId={overview?.current?.id}
+            exportCurrent={exportCurrent}
+          />
+          <div className="sidebar-footer">
             <button
-              className="pin-button"
-              aria-label={pinned ? '取消固定侧栏' : '固定侧栏'}
-              onClick={() => {
-                setPinned((value) => !value);
-                setHover(false);
-              }}
+              title={expanded ? undefined : '设置'}
+              className={`nav-item ${page === 'settings' ? 'selected' : ''}`}
+              aria-current={page === 'settings' ? 'page' : undefined}
+              onClick={() => setPage('settings')}
             >
-              {pinned ? <PinOff size={17} /> : <Pin size={17} />}
+              <SettingsIcon size={18} strokeWidth={1.65} />
+              <span>设置</span>
             </button>
-          )}
+            {expanded && (
+              <button
+                className="pin-button"
+                aria-label={pinned ? '取消固定侧栏' : '固定侧栏'}
+                onClick={() => {
+                  setPinned((value) => !value);
+                  setHover(false);
+                }}
+              >
+                {pinned ? <PinOff size={17} /> : <Pin size={17} />}
+              </button>
+            )}
+          </div>
         </div>
       </aside>
       <main className="main-content">
@@ -333,21 +409,6 @@ export default function App() {
           </div>
         )}
         {overview?.notice && <div className="notice-banner">{overview.notice}</div>}
-        {overview?.scanAuthorization &&
-          ['denied', 'unavailable'].includes(overview.scanAuthorization.state) && (
-            <div className="notice-banner authorization-notice" role="status">
-              <span>{overview.scanAuthorization.message}</span>
-              <button
-                disabled={jobs.some(
-                  (job) =>
-                    job.kind === 'authorization' && ['running', 'queued'].includes(job.state),
-                )}
-                onClick={() => run(() => call('scan.authorize'))}
-              >
-                重新授权
-              </button>
-            </div>
-          )}
         {overview ? (
           <>
             <section className="page-slot" hidden={page !== 'analysis'}>
@@ -371,10 +432,19 @@ export default function App() {
               />
             </section>
             <section className="page-slot" hidden={page !== 'duplicates'}>
-              <DuplicateFiles overview={overview} version={version} run={run} busy={busy} />
+              <DuplicateFiles
+                openAnalysis={() => setPage('analysis')}
+                overview={overview}
+                version={version}
+                run={run}
+                busy={busy}
+              />
             </section>
             <section className="page-slot" hidden={page !== 'cleanup'}>
               <Cleanup
+                jobs={jobs}
+                preview={cleanupPreview}
+                confirm={setPlan}
                 active={page === 'cleanup'}
                 overview={overview}
                 run={run}
@@ -386,7 +456,14 @@ export default function App() {
               <OperationHistory version={version} run={run} />
             </section>
             <section className="page-slot" hidden={page !== 'tasks'}>
-              <Tasks jobs={jobs} run={run} />
+              <Tasks
+                flows={taskCenter.flows}
+                active={page === 'tasks'}
+                acknowledge={acknowledgeTask}
+                cancel={cancelTask}
+                currentId={overview.current?.id}
+                exportCurrent={exportCurrent}
+              />
             </section>
             <section className="page-slot" hidden={page !== 'settings'}>
               <Settings overview={overview} appearance={appearance} run={run} refresh={refresh} />
@@ -397,28 +474,6 @@ export default function App() {
             <HardDrive size={40} strokeWidth={1.2} />
             <p>{error ? '本机服务连接失败' : '正在读取磁盘与本地记录…'}</p>
             {error && <button onClick={refresh}>重试连接</button>}
-          </div>
-        )}
-        {running && (
-          <div className="job-strip" role="status">
-            <Activity size={16} />
-            <button className="text-button" onClick={() => setPage('tasks')}>
-              {jobLabels[running.kind] ?? running.kind}
-            </button>
-            <div className="job-strip-body">
-              <TaskProgress job={running} compact />
-              <span className="path" title={running.phase}>
-                {running.phase}
-              </span>
-            </div>
-            <button
-              className="icon-button"
-              aria-label="取消当前任务"
-              disabled={running.kind === 'snapshot-save'}
-              onClick={() => run(() => call('jobs.cancel', { id: running.id }))}
-            >
-              <X size={16} />
-            </button>
           </div>
         )}
       </main>
