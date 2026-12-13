@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { Platter } from './Platter';
 import {
   Activity,
   BrushCleaning,
@@ -25,82 +27,6 @@ interface Props {
   busy: boolean;
   jobs: Job[];
 }
-const marks = Array.from({ length: 101 }, (_, index) => index);
-function Platter({ used }: { used: number | null }) {
-  const percent = used == null ? null : Math.round(used * 100);
-  return (
-    <div
-      className="storage-platter"
-      aria-label={percent === null ? '容量未知' : `已用 ${percent}%`}
-    >
-      <svg className="volume-scale" viewBox="0 0 500 500" aria-hidden="true">
-        <circle
-          cx="250"
-          cy="250"
-          r="238"
-          pathLength={100}
-          strokeDasharray="75 100"
-          stroke="var(--cn-rule)"
-          transform="rotate(135 250 250)"
-          strokeWidth={5}
-          strokeLinecap="round"
-          fill="none"
-        />
-        {percent !== null && (
-          <circle
-            cx="250"
-            cy="250"
-            r="238"
-            pathLength={100}
-            strokeDasharray={percent * 0.75 + ' 100'}
-            stroke="var(--disk-hue)"
-            transform="rotate(135 250 250)"
-            strokeWidth={6}
-            strokeLinecap="round"
-            fill="none"
-          />
-        )}
-        {marks.map((m) => (
-          <path
-            key={m}
-            d={'M250 22v' + (m % 5 ? 5 : 11)}
-            transform={`rotate(${225 + m * 2.7} 250 250)`}
-            strokeWidth={m % 5 ? 1.35 : 2}
-            strokeLinecap="round"
-            stroke={percent !== null && m <= percent ? 'var(--disk-hue)' : 'var(--cn-sub)'}
-            opacity={percent !== null && m <= percent ? 1 : 0.44}
-          />
-        ))}
-        {percent !== null && (
-          <circle
-            cx={250}
-            cy={12}
-            r={8.5}
-            transform={`rotate(${225 + percent * 2.7} 250 250)`}
-            fill="var(--disk-hue)"
-            stroke="var(--cn-paper)"
-            strokeWidth={3}
-          />
-        )}
-      </svg>
-      <div className="disk-shell">
-        <div className="disk-surface">
-          <div className="disk-hole">
-            <HardDrive aria-hidden="true" strokeWidth={1.7} />
-          </div>
-        </div>
-        <div className="disk-arm">
-          <i />
-          <b />
-        </div>
-      </div>
-      <div className="disk-caption">
-        已用 <strong>{percent === null ? '—' : percent + '%'}</strong>
-      </div>
-    </div>
-  );
-}
-
 export function StorageHome({
   overview,
   selected,
@@ -111,11 +37,14 @@ export function StorageHome({
   busy,
   jobs,
 }: Props) {
+  const [showUsed, setShowUsed] = useState(false);
   const volume = overview.drives.find((d) => d.root.toLowerCase() === selected.toLowerCase());
   const ready = Boolean(volume?.ready);
   const known =
     volume?.ready && volume.total > 0 && volume.free >= 0 && volume.free <= volume.total;
-  const [free, unit] = known ? bytes(volume.free).split(' ') : ['—', ''];
+  const [capacity, unit] = known
+    ? bytes(showUsed ? volume.total - volume.free : volume.free).split(' ')
+    : ['—', ''];
   const current = overview.current;
   const scope = resultScope(current, selected);
   const target = volume?.root.slice(0, 2);
@@ -171,7 +100,18 @@ export function StorageHome({
     <Hub
       label="磁盘概览"
       actions={cards}
-      art={<Platter used={known ? 1 - volume.free / volume.total : null} />}
+      art={
+        <Platter
+          key={scanning?.id ?? 'idle'}
+          used={known ? 1 - volume.free / volume.total : null}
+          showUsed={showUsed}
+          scanning={Boolean(scanning)}
+          current={volume?.root ?? ''}
+          drives={overview.drives.filter((d) => d.ready).map((d) => d.root)}
+          onChoose={choose}
+          onPress={() => (scanning ? navigate('tasks') : setShowUsed((v) => !v))}
+        />
+      }
     >
       <div className="volumes" role="toolbar" aria-label="选择磁盘">
         {overview.drives.map((d) => (
@@ -201,10 +141,10 @@ export function StorageHome({
       </div>
       <h1>
         {volume ? volume.label || '本地磁盘' : selected ? '磁盘已断开' : '无可用磁盘'}
-        {ready && ' · 可用空间'}
+        {ready && (showUsed ? ' · 已用空间' : ' · 可用空间')}
       </h1>
       <div className="cn-value">
-        {free}
+        {capacity}
         <small>{unit}</small>
       </div>
       <div className="disk-summary">
@@ -212,7 +152,7 @@ export function StorageHome({
           <>
             共 {bytes(volume.total)}
             <i />
-            已用 {bytes(volume.total - volume.free)}
+            {showUsed ? '可用 ' + bytes(volume.free) : '已用 ' + bytes(volume.total - volume.free)}
             <i />
             {volume.format}
           </>

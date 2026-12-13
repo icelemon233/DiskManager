@@ -33,7 +33,9 @@ async function awaitJob(client, id) {
 }
 
 for (const [step, app] of [oldDir, newDir, oldDir, newDir].entries()) {
-  const client = new NativeClient(path.join(app, 'resources/native'), state, app, {allowLegacyName: app === oldDir});
+  const client = new NativeClient(path.join(app, 'resources/native'), state, app, {
+    allowLegacyName: app === oldDir,
+  });
   client.on('offline', () => {});
   try {
     const details = await client.call('meta');

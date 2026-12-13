@@ -3,7 +3,7 @@
     <OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
     <AssemblyName>DiskManager 磁盘扫描</AssemblyName><AssemblyTitle>DiskManager 磁盘扫描</AssemblyTitle><RootNamespace>DiskManager</RootNamespace>
-    <Company>Cinna</Company><Authors>Cinna</Authors><Product>DiskManager</Product><Version>1.3.0</Version>
+    <Company>Cinna</Company><Authors>Cinna</Authors><Product>DiskManager</Product><Version>1.4.0</Version>
     <ApplicationIcon>../assets/icon.ico</ApplicationIcon>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <SelfContained>true</SelfContained><RuntimeIdentifier>win-x64</RuntimeIdentifier>

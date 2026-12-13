@@ -1,3 +1,4 @@
+import { FeedbackSwitch } from '../cinna/FeedbackSwitch';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, FolderPlus, Monitor, Moon, Save, Sun, Trash2 } from 'lucide-react';
 import { bridge, call } from '../shared/api';
@@ -110,6 +111,10 @@ export function Settings({
                 </span>
               </button>
             ))}
+          </div>
+          <div className="setting-row">
+            <span>交互音效</span>
+            <FeedbackSwitch />
           </div>
           <div className="setting-row">
             <label>关闭窗口时</label>

@@ -375,7 +375,7 @@ else {
       });
       if (!(qaData && process.argv.includes('--qa-hidden'))) {
         try {
-          tray = new Tray(nativeImage.createFromPath(path.join(root, 'assets/tray.png')));
+          tray = new Tray(nativeImage.createFromPath(path.join(root, 'assets/icon.ico')));
           tray.setToolTip('DiskManager');
           trayMenu = new TrayMenu({
             restoreFocus: () => tray.focus(),

@@ -11,15 +11,12 @@ class NativeClient extends EventEmitter {
     this.pending = new Map();
     const helper = path.join(root, 'DiskManager 磁盘扫描.exe');
     // The data migration test also runs the last installed version.
-    const exe = allowLegacyName && !existsSync(helper) ? path.join(root, 'DiskManager.Native.exe') : helper;
-    this.child = spawn(
-      exe,
-      ['--data-dir', directory, '--application-dir', applicationDirectory],
-      {
-        windowsHide: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      },
-    );
+    const exe =
+      allowLegacyName && !existsSync(helper) ? path.join(root, 'DiskManager.Native.exe') : helper;
+    this.child = spawn(exe, ['--data-dir', directory, '--application-dir', applicationDirectory], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
     let diagnostic = '';
     this.child.stderr.on('data', (chunk) => {
       diagnostic = (diagnostic + chunk).slice(-4000);
