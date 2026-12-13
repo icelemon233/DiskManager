@@ -132,7 +132,7 @@ var
   WmiService: Variant;
   WmiReady: Boolean;
   UiActive, UiAllUsers, UiHandoffDone, UiAutoStarted: Boolean;
-  UiCancelRequested: Boolean;
+  UiCancelRequested, UpgradingInno: Boolean;
   UiEngine, UiController: Boolean;
   UiPhase: Integer;
   UiHandoffResult: Integer;
@@ -568,8 +568,10 @@ end;
 #include "rollback.iss"
 
 function EnginePrepareToInstall(var NeedsRestart: Boolean): String;
-var ExitCode, I: Integer; Release: Cardinal; Target: String;
+var ExitCode, I: Integer; Release: Cardinal; Target, PriorDirectory: String;
 begin
+  PriorDirectory := RegisteredDirectory(InnoKey);
+  UpgradingInno := (PriorDirectory <> '') and SamePath(PriorDirectory, ExpandConstant('{app}'));
   Result := ValidateDirectory(ExpandConstant('{app}'));
   if Result <> '' then exit;
   Result := ValidateShortcutChoices;
@@ -609,6 +611,35 @@ begin
   Result := PrepareRollback;
 end;
 
+// Only retire unchanged helpers from the preceding Inno releases.
+// The legacy uninstall registration and arbitrary files in the directory are independent.
+procedure RetireKnownFile(RelativePath, PriorDigest: String);
+var Candidate: String;
+begin
+  if not UpgradingInno then exit;
+  Candidate := AddBackslash(ExpandConstant('{app}')) + RelativePath;
+  if (not FileExists(Candidate)) or HasPathLink(Candidate) then exit;
+  try
+    if CompareText(GetSHA256OfFile(Candidate), PriorDigest) = 0 then begin
+      if not DeleteFile(Candidate) then Log('Previous helper file remains in use: ' + RelativePath);
+    end else Log('Preserving a modified file: ' + RelativePath);
+  except
+    Log('Unable to check previous helper, retaining it: ' + RelativePath);
+  end;
+end;
+
+procedure RetireKnownHelpers;
+begin
+#if ProductKind == "fan"
+  RetireKnownFile('native\FanController.Worker.exe', '4b9a758ce46af41aaf5db43413008be0956cc07eb8f2a63917aa176dd99bfcde');
+  RetireKnownFile('native\FanController.Worker.exe.config', 'd0be34e8feb49d82be4a946442a33f694806b4b498b1bf09f67c60e4b1d2fc05');
+#elif ProductKind == "network"
+  RetireKnownFile('resources\native\NetworkToolbox.Native.exe', '5bfe319514d694e3ee7f6a2d130bae20c6b7f69c775dca8f3ec859bc0aa0fb44');
+#elif ProductKind == "disk"
+  RetireKnownFile('resources\native\DiskManager.Native.exe', '1f2764931af8d4a08a669f236ca869e970db5a7c101ad3f931efb88f74c1fb72');
+#endif
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var OldDirectory, OldLink: String;
 begin
@@ -619,6 +650,7 @@ begin
   end;
   if CurStep <> ssPostInstall then exit;
   InstallCommitted := True;
+  RetireKnownHelpers;
   OldDirectory := RegisteredDirectory(LegacyKey);
   if (OldDirectory <> '') and SamePath(OldDirectory, ExpandConstant('{app}')) then begin
     // Remove legacy registration only after the Inno transaction succeeded.
