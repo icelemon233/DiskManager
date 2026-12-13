@@ -34,6 +34,7 @@ const { NativeClient } = require('./native-client.cjs');
 const { loadWindowPreferences } = require('./window-preferences.cjs');
 const { TrayMenu } = require('./tray-menu.cjs');
 const { within } = require('./async-timeout.cjs');
+const { startMaintenance } = require('./maintenance.cjs');
 const windowShell = require('./window-shell.json');
 
 const methods = new Set([
@@ -88,6 +89,50 @@ let exiting = false,
   quitting = false,
   confirmationPending = false;
 let jobs = [];
+let maintenance;
+let maintenanceExit = false;
+let activeRequests = 0;
+
+function handleRequest(name, handler) {
+  ipcMain.handle(name, async (event, ...params) => {
+    if (maintenanceExit) throw new Error('磁盘管理正在退出，稍后请重新打开应用。');
+    activeRequests++;
+    try {
+      return await handler(event, ...params);
+    } finally {
+      activeRequests--;
+    }
+  });
+}
+
+function busy() {
+  return (
+    activeRequests > 0 ||
+    confirmationPending ||
+    !!client?.pending.size ||
+    jobs.some((job) => ['running', 'queued'].includes(job.state))
+  );
+}
+async function observe() {
+  const page = await within(
+    win.webContents.executeJavaScript(
+      "({healthy:!!document.querySelector('.app-shell')&&!document.querySelector('.fatal'),unsaved:!!document.querySelector('form[data-cinna-dirty=true],dialog[open]')})",
+    ),
+    1800,
+  );
+  return {
+    healthy: page.healthy && !client.offlineError && client.child.exitCode === null,
+    unsaved: page.unsaved,
+    busy: busy() || quitting,
+    windowState: win.isMinimized()
+      ? 'minimized'
+      : !win.isVisible()
+        ? 'tray'
+        : win.isMaximized()
+          ? 'maximized'
+          : 'normal',
+  };
+}
 function emit(name, data) {
   if (win && !win.isDestroyed()) win.webContents.send('disk:event', { name, data });
 }
@@ -203,7 +248,7 @@ else {
           event.returnValue = null;
         }
       });
-      ipcMain.handle('disk:call', (event, method, params) => {
+      handleRequest('disk:call', (event, method, params) => {
         trusted(event);
         if (
           quitting ||
@@ -222,7 +267,7 @@ else {
           throw new Error('隔离测试不会请求管理员权限。');
         return client.call(method, params);
       });
-      ipcMain.handle('disk:folders', async (event) => {
+      handleRequest('disk:folders', async (event) => {
         trusted(event);
         const result = await dialog.showOpenDialog(win, {
           title: '选择扫描或整理位置',
@@ -230,11 +275,11 @@ else {
         });
         return result.canceled ? [] : result.filePaths;
       });
-      ipcMain.handle('disk:reveal', (event, value) => {
+      handleRequest('disk:reveal', (event, value) => {
         trusted(event);
         shell.showItemInFolder(validatedPath(value));
       });
-      ipcMain.handle('disk:copy', (event, value) => {
+      handleRequest('disk:copy', (event, value) => {
         trusted(event);
         emit('notice', null);
         const copiedPath = validatedPath(value);
@@ -242,7 +287,7 @@ else {
         if (clipboard.readText() !== copiedPath) throw new Error('复制失败，请重试。');
         emit('notice', '路径已复制');
       });
-      ipcMain.handle('disk:execute', async (event, id, kind) => {
+      handleRequest('disk:execute', async (event, id, kind) => {
         trusted(event);
         if (
           confirmationPending ||
@@ -290,7 +335,7 @@ else {
           confirmationPending = false;
         }
       });
-      ipcMain.handle('disk:export', async (event, kind, query) => {
+      handleRequest('disk:export', async (event, kind, query) => {
         trusted(event);
         if (!['csv', 'snapshot'].includes(kind)) throw new Error('导出类型无效。');
         query = {
@@ -309,7 +354,7 @@ else {
         if (selected.canceled) return null;
         return client.call('export.start', { destination: selected.filePath, kind, query });
       });
-      ipcMain.handle('disk:import', async (event) => {
+      handleRequest('disk:import', async (event) => {
         trusted(event);
         const selected = await dialog.showOpenDialog(win, {
           title: '打开扫描快照',
@@ -319,7 +364,7 @@ else {
         if (selected.canceled) return null;
         return client.call('import.start', { source: selected.filePaths[0] });
       });
-      ipcMain.handle('disk:png', async (event, image) => {
+      handleRequest('disk:png', async (event, image) => {
         trusted(event);
         if (
           typeof image !== 'string' ||
@@ -346,7 +391,7 @@ else {
         }
         return selected.filePath;
       });
-      ipcMain.handle('disk:preferences', async (event, patch) => {
+      handleRequest('disk:preferences', async (event, patch) => {
         trusted(event);
         const updated = await preferences.update(patch);
         nativeTheme.themeSource = updated.theme;
@@ -459,7 +504,21 @@ else {
           exiting = true;
           app.quit();
         }
-      } else if (!process.argv.includes('--qa-hidden')) win.show();
+      } else {
+        maintenance = startMaintenance({
+          directory: app.getPath('userData'),
+          version: app.getVersion(),
+          observe,
+          exit: () => {
+            if (quitting || busy()) return;
+            maintenanceExit = true;
+            app.quit();
+          },
+        });
+        const trayStart =
+          process.argv.includes('--restore-window=tray') && tray && !tray.isDestroyed();
+        if (!process.argv.includes('--qa-hidden') && !trayStart) win.show();
+      }
     })
     .catch(async (error) => {
       if (captureQa)
@@ -486,6 +545,12 @@ else {
             ),
             3000,
           ).catch(() => null));
+        // Never present or accept a discard/cancel dialog for maintenance.
+        if (maintenanceExit && (unsaved !== false || busy() || client?.offlineError)) {
+          maintenanceExit = false;
+          quitting = false;
+          return;
+        }
         if (unsaved || unsaved === null) {
           const choice = await dialog.showMessageBox(win, {
             type: 'question',
@@ -527,11 +592,13 @@ else {
           }
         }
         await client?.close();
+        await maintenance?.stop();
         trayMenu?.dispose();
         tray?.destroy();
         exiting = true;
         app.quit();
       } catch (error) {
+        maintenanceExit = false;
         quitting = false;
         emit('error', error.message);
       }
