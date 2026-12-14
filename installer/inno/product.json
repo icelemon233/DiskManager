@@ -20,8 +20,9 @@
   "LegacyFiles": [],
   "RequiresWebView2": false,
   "UiRequirements": "需要 Windows 11 x64；运行库已包含在安装包中。",
-  "MaintenanceHelper": "resources/native/DiskManager 磁盘扫描.exe",
+  "MaintenanceHelper": "resources/native/DiskManager - NTFS 快速扫描.exe",
   "BackgroundExecutables": [
+    "resources/native/DiskManager - NTFS 快速扫描.exe",
     "resources/native/DiskManager 磁盘扫描.exe",
     "resources/native/DiskManager.Native.exe"
   ]

@@ -1,6 +1,6 @@
 {
   "name": "disk-manager",
-  "version": "1.4.0",
+  "version": "1.6.1",
   "private": true,
   "type": "module",
   "description": "Windows disk space analysis and file cleanup",
@@ -70,7 +70,7 @@
         "from": "native/publish",
         "to": "native",
         "filter": [
-          "DiskManager 磁盘扫描.exe"
+          "DiskManager - NTFS 快速扫描.exe"
         ]
       },
       {

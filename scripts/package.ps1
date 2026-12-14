@@ -12,7 +12,7 @@ function Assert-Command([string]$Step){if($LASTEXITCODE -ne 0){throw "$Step fail
 & pnpm lint; Assert-Command 'Lint'
 & pnpm build; Assert-Command 'Frontend build'
 & (Join-Path $PSScriptRoot 'build-native.ps1')
-& (Join-Path $projectRoot 'native\publish\DiskManager 磁盘扫描.exe') --self-test; Assert-Command 'Native regression'
+& (Join-Path $projectRoot 'native\publish\DiskManager - NTFS 快速扫描.exe') --self-test; Assert-Command 'Native regression'
 & node (Join-Path $PSScriptRoot 'integration.mjs'); Assert-Command 'Native integration'
 & node --test 'tests/*.test.mjs'; Assert-Command 'View logic'
 & node (Join-Path $PSScriptRoot 'task-model-test.mjs'); Assert-Command 'Task state model'

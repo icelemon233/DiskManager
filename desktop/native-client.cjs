@@ -9,10 +9,13 @@ class NativeClient extends EventEmitter {
   constructor(root, directory, applicationDirectory = root, { allowLegacyName = false } = {}) {
     super();
     this.pending = new Map();
-    const helper = path.join(root, 'DiskManager 磁盘扫描.exe');
+    const helper = path.join(root, 'DiskManager - NTFS 快速扫描.exe');
     // The data migration test also runs the last installed version.
-    const exe =
-      allowLegacyName && !existsSync(helper) ? path.join(root, 'DiskManager.Native.exe') : helper;
+    let exe = helper;
+    if (allowLegacyName && !existsSync(helper)) {
+      const previous = path.join(root, 'DiskManager 磁盘扫描.exe');
+      exe = existsSync(previous) ? previous : path.join(root, 'DiskManager.Native.exe');
+    }
     this.child = spawn(exe, ['--data-dir', directory, '--application-dir', applicationDirectory], {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
